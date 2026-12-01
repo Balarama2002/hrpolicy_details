@@ -39,6 +39,29 @@ function devApiPlugin() {
 
   const devOtps = new Map();
   const devUserWebhookCooldown = new Map();
+  const N8N_EMAIL_SERVICE_URL = process.env.N8N_EMAIL_SERVICE_WEBHOOK_URL || 'https://n8n.srv1901759.hstgr.cloud/webhook/email-service';
+
+  async function dispatchDevN8nWebhook(actionName, payload = {}) {
+    const url = `${N8N_EMAIL_SERVICE_URL}?action=${encodeURIComponent(actionName)}&type=${encodeURIComponent(actionName)}`;
+    const body = {
+      action: actionName,
+      type: actionName,
+      timestamp: new Date().toISOString(),
+      ...payload,
+    };
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      console.log(`[DEV n8n Webhook] email-service (${actionName}) dispatched: HTTP ${response.status}`);
+      return { ok: response.ok, status: response.status };
+    } catch (err) {
+      console.warn(`[DEV n8n Webhook] email-service (${actionName}) dispatch warning:`, err.message);
+      return { ok: false, status: 0, error: err.message };
+    }
+  }
   const devQuotaConfig = {
     dailyMessageLimit: 5,
     dailyTokenLimit: 25000,
@@ -380,30 +403,19 @@ function devApiPlugin() {
 
                 if (now - lastSent > 30000) {
                   devUserWebhookCooldown.set(cleanEmail, now);
-                  try {
-                    const usernamePrefix = cleanEmail.includes('@') ? cleanEmail.split('@')[0] : cleanEmail;
-                    const emailWebhookBase = process.env.N8N_EMAIL_SERVICE_WEBHOOK_URL || 'https://n8n.srv1901759.hstgr.cloud/webhook/email-service';
-                    fetch(`${emailWebhookBase}?action=account_activation&type=account_activation`, {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({
-                        action: 'account_activation',
-                        type: 'account_activation',
-                        event: 'ACCOUNT_ACTIVATION',
-                        username: cleanEmail,
-                        name: fullName,
-                        email: cleanEmail,
-                        full_name: fullName,
-                        user_name: usernamePrefix,
-                        username_prefix: usernamePrefix,
-                        department,
-                        role,
-                        created_at: new Date().toISOString(),
-                        timestamp: new Date().toISOString(),
-                      }),
-                    }).then(r => console.log(`[DEV n8n Webhook] email-service (account_activation) dispatched for ${cleanEmail}: HTTP ${r.status}`))
-                      .catch(e => console.warn(`[DEV n8n Webhook] email-service dispatch warning:`, e.message));
-                  } catch (e) {}
+                  const usernamePrefix = cleanEmail.includes('@') ? cleanEmail.split('@')[0] : cleanEmail;
+                  dispatchDevN8nWebhook('account_activation', {
+                    event: 'ACCOUNT_ACTIVATION',
+                    username: cleanEmail,
+                    name: fullName,
+                    email: cleanEmail,
+                    full_name: fullName,
+                    user_name: usernamePrefix,
+                    username_prefix: usernamePrefix,
+                    department,
+                    role,
+                    created_at: new Date().toISOString(),
+                  });
                 } else {
                   console.log(`[DEV Webhook Deduplication] Skipping duplicate trigger for ${cleanEmail} (sent ${Math.round((now - lastSent) / 1000)}s ago)`);
                 }
@@ -428,10 +440,22 @@ function devApiPlugin() {
                   return;
                 }
 
+                const previousRole = user.role || 'technical';
                 user.role = targetRole;
                 devUsers.set(email, user);
 
                 console.log(`[ADMIN PORTAL] Updated role for ${email} to ${targetRole}`);
+
+                dispatchDevN8nWebhook('role_updated', {
+                  event: 'ROLE_UPDATED',
+                  username: email,
+                  email,
+                  name: user.full_name,
+                  full_name: user.full_name,
+                  department: user.department || 'Engineering & IT',
+                  role: targetRole,
+                  previous_role: previousRole,
+                });
 
                 res.end(JSON.stringify({
                   success: true,
@@ -456,9 +480,88 @@ function devApiPlugin() {
 
                 console.log(`[ADMIN PORTAL] Deleted user: ${deleted.full_name} (${email})`);
 
+                dispatchDevN8nWebhook('user_deleted', {
+                  event: 'USER_DELETED',
+                  username: email,
+                  email,
+                  name: deleted.full_name,
+                  full_name: deleted.full_name,
+                  department: deleted.department || 'Engineering & IT',
+                  role: deleted.role || 'technical',
+                });
+
                 res.end(JSON.stringify({
                   success: true,
                   message: `User ${deleted.full_name} has been removed.`,
+                }));
+                return;
+              }
+
+              // -------------------------------------------------------------
+              // 7. ADMIN PORTAL: DELETE ALL EMPLOYEES (Preserves active admin)
+              // -------------------------------------------------------------
+              if (reqAction === 'delete-all-users') {
+                const preserveEmail = (body.preserve_email || '').trim().toLowerCase();
+                const deletedEmails = [];
+                let preservedAdmin = null;
+
+                for (const [key, u] of devUsers.entries()) {
+                  if (preserveEmail && key === preserveEmail) {
+                    preservedAdmin = {
+                      email: u.email,
+                      username: u.email,
+                      name: u.full_name,
+                      full_name: u.full_name,
+                      department: u.department || 'Engineering & IT',
+                      role: u.role || 'admin',
+                    };
+                  } else {
+                    deletedEmails.push(u.email);
+                    devUsers.delete(key);
+                  }
+                }
+
+                console.log(`[ADMIN PORTAL] Deleted ${deletedEmails.length} employees (Preserved: ${preserveEmail || 'none'})`);
+
+                dispatchDevN8nWebhook('delete_all_users', {
+                  event: 'DELETE_ALL_USERS',
+                  deleted_count: deletedEmails.length,
+                  deleted_emails: deletedEmails,
+                  preserved_admin: preservedAdmin,
+                });
+
+                res.end(JSON.stringify({
+                  success: true,
+                  deleted_count: deletedEmails.length,
+                  message: `Removed ${deletedEmails.length} employee account(s).`,
+                }));
+                return;
+              }
+
+              // -------------------------------------------------------------
+              // 8. ADMIN PORTAL: FULL SYNC DIRECTORY TO N8N DATA TABLE
+              // -------------------------------------------------------------
+              if (reqAction === 'sync-users') {
+                const formattedUsers = Array.from(devUsers.values()).map((u) => ({
+                  email: u.email,
+                  username: u.email,
+                  name: u.full_name,
+                  full_name: u.full_name,
+                  department: u.department || 'Engineering & IT',
+                  role: u.role || 'technical',
+                }));
+
+                const hookResult = await dispatchDevN8nWebhook('sync_users', {
+                  event: 'SYNC_USERS',
+                  count: formattedUsers.length,
+                  users: formattedUsers,
+                });
+
+                res.end(JSON.stringify({
+                  success: true,
+                  count: formattedUsers.length,
+                  webhook_status: hookResult.status,
+                  message: `Synced ${formattedUsers.length} employee record(s) to email directory.`,
                 }));
                 return;
               }

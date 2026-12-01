@@ -139,6 +139,14 @@ export function AuthProvider({ children }) {
     return await hostingerAuthService.deleteUser(email);
   }, []);
 
+  const deleteAllUsers = useCallback(async (preserveEmail) => {
+    return await hostingerAuthService.deleteAllUsers(preserveEmail);
+  }, []);
+
+  const syncUsers = useCallback(async () => {
+    return await hostingerAuthService.syncUsers();
+  }, []);
+
   const value = {
     user,
     session,
@@ -158,6 +166,8 @@ export function AuthProvider({ children }) {
     addUser,
     updateUserRole,
     deleteUser,
+    deleteAllUsers,
+    syncUsers,
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

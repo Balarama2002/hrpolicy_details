@@ -99,6 +99,44 @@ function ensureSchemaAndSeed($pdo, $knownEmployees) {
 }
 
 /**
+ * Dispatches user lifecycle events to the unified n8n email-service webhook
+ */
+function dispatchN8nEmailServiceWebhook($actionName, $payloadData = []) {
+    $n8nWebhookBase = getenv('N8N_EMAIL_SERVICE_WEBHOOK_URL') ?: 'https://n8n.srv1901759.hstgr.cloud/webhook/email-service';
+    $n8nWebhookUrl = $n8nWebhookBase . '?action=' . urlencode($actionName) . '&type=' . urlencode($actionName);
+    $payload = json_encode(array_merge([
+        'action'    => $actionName,
+        'type'      => $actionName,
+        'timestamp' => date('c'),
+    ], $payloadData));
+
+    $statusCode = 0;
+    if (function_exists('curl_init')) {
+        $ch = curl_init($n8nWebhookUrl);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_POST, true);
+        curl_setopt($ch, CURLOPT_POSTFIELDS, $payload);
+        curl_setopt($ch, CURLOPT_HTTPHEADER, ['Content-Type: application/json']);
+        curl_setopt($ch, CURLOPT_TIMEOUT, 4);
+        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
+        curl_exec($ch);
+        $statusCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+    } else {
+        $ctx = stream_context_create([
+            'http' => [
+                'method'  => 'POST',
+                'header'  => "Content-Type: application/json\r\n",
+                'content' => $payload,
+                'timeout' => 4,
+            ]
+        ]);
+        @file_get_contents($n8nWebhookUrl, false, $ctx);
+    }
+    return $statusCode;
+}
+
+/**
  * Sends OTP via n8n Webhook or fallback PHP mail()
  */
 function dispatchOtpNotification($email, $fullName, $role, $otp) {
@@ -419,13 +457,8 @@ if ($action === 'add-user') {
 
     if (time() - $lastSent > 30) {
         @file_put_contents($lockFile, (string)time());
-
-        $n8nWebhookBase = getenv('N8N_EMAIL_SERVICE_WEBHOOK_URL') ?: 'https://n8n.srv1901759.hstgr.cloud/webhook/email-service';
-        $n8nWebhookUrl = $n8nWebhookBase . '?action=account_activation&type=account_activation';
         $usernamePrefix = strpos($email, '@') !== false ? explode('@', $email)[0] : $email;
-        $webhookPayload = json_encode([
-            'action'          => 'account_activation',
-            'type'            => 'account_activation',
+        dispatchN8nEmailServiceWebhook('account_activation', [
             'event'           => 'ACCOUNT_ACTIVATION',
             'username'        => $email,
             'name'            => $fullName,
@@ -436,30 +469,7 @@ if ($action === 'add-user') {
             'department'      => $department,
             'role'            => $role,
             'created_at'      => date('c'),
-            'timestamp'       => date('c'),
         ]);
-
-        if (function_exists('curl_init')) {
-            $ch = curl_init($n8nWebhookUrl);
-            curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-            curl_setopt($ch, CURLOPT_POST, true);
-            curl_setopt($ch, CURLOPT_POSTFIELDS, $webhookPayload);
-            curl_setopt($ch, CURLOPT_HTTPHEADER, ['Content-Type: application/json']);
-            curl_setopt($ch, CURLOPT_TIMEOUT, 3);
-            curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
-            curl_exec($ch);
-            curl_close($ch);
-        } else {
-            $ctx = stream_context_create([
-                'http' => [
-                    'method'  => 'POST',
-                    'header'  => "Content-Type: application/json\r\n",
-                    'content' => $webhookPayload,
-                    'timeout' => 3,
-                ]
-            ]);
-            @file_get_contents($n8nWebhookUrl, false, $ctx);
-        }
     }
 
     echo json_encode([
@@ -484,13 +494,29 @@ if ($action === 'add-user') {
 if ($action === 'update-user-role') {
     $email = strtolower(trim($inputData['email'] ?? ''));
     $role  = ($inputData['role'] ?? '') === 'admin' ? 'admin' : 'technical';
+    $userRecord = null;
 
     if ($pdo) {
         try {
+            $sel = $pdo->prepare('SELECT full_name, department, role FROM user_information WHERE email = :email LIMIT 1');
+            $sel->execute([':email' => $email]);
+            $userRecord = $sel->fetch();
+
             $update = $pdo->prepare('UPDATE user_information SET role = :role, updated_at = NOW() WHERE email = :email');
             $update->execute([':role' => $role, ':email' => $email]);
         } catch (Exception $e) {}
     }
+
+    dispatchN8nEmailServiceWebhook('role_updated', [
+        'event'         => 'ROLE_UPDATED',
+        'username'      => $email,
+        'email'         => $email,
+        'name'          => $userRecord['full_name'] ?? '',
+        'full_name'     => $userRecord['full_name'] ?? '',
+        'department'    => $userRecord['department'] ?? 'Engineering & IT',
+        'role'          => $role,
+        'previous_role' => $userRecord['role'] ?? 'technical',
+    ]);
 
     echo json_encode(['success' => true, 'message' => "Role updated to {$role}."]);
     exit();
@@ -501,15 +527,116 @@ if ($action === 'update-user-role') {
 // -----------------------------------------------------------------------------
 if ($action === 'delete-user') {
     $email = strtolower(trim($inputData['email'] ?? ''));
+    $userRecord = null;
 
     if ($pdo) {
         try {
+            $sel = $pdo->prepare('SELECT full_name, department, role FROM user_information WHERE email = :email LIMIT 1');
+            $sel->execute([':email' => $email]);
+            $userRecord = $sel->fetch();
+
             $del = $pdo->prepare('DELETE FROM user_information WHERE email = :email');
             $del->execute([':email' => $email]);
         } catch (Exception $e) {}
     }
 
+    dispatchN8nEmailServiceWebhook('user_deleted', [
+        'event'      => 'USER_DELETED',
+        'username'   => $email,
+        'email'      => $email,
+        'name'       => $userRecord['full_name'] ?? '',
+        'full_name'  => $userRecord['full_name'] ?? '',
+        'department' => $userRecord['department'] ?? '',
+        'role'       => $userRecord['role'] ?? '',
+    ]);
+
     echo json_encode(['success' => true, 'message' => "User {$email} removed successfully."]);
+    exit();
+}
+
+// -----------------------------------------------------------------------------
+// ACTION: DELETE-ALL-USERS (Admin Portal)
+// -----------------------------------------------------------------------------
+if ($action === 'delete-all-users') {
+    $preserveEmail = strtolower(trim($inputData['preserve_email'] ?? ''));
+    $deletedEmails = [];
+    $preservedAdmin = null;
+
+    if ($pdo) {
+        try {
+            $allRows = $pdo->query('SELECT email, full_name, department, role FROM user_information')->fetchAll();
+            foreach ($allRows as $r) {
+                if ($preserveEmail && strtolower($r['email']) === $preserveEmail) {
+                    $preservedAdmin = [
+                        'email'      => $r['email'],
+                        'username'   => $r['email'],
+                        'name'       => $r['full_name'],
+                        'full_name'  => $r['full_name'],
+                        'department' => $r['department'] ?? 'Engineering & IT',
+                        'role'       => $r['role'] ?? 'admin',
+                    ];
+                } else {
+                    $deletedEmails[] = $r['email'];
+                }
+            }
+
+            if ($preserveEmail) {
+                $del = $pdo->prepare('DELETE FROM user_information WHERE email != :email');
+                $del->execute([':email' => $preserveEmail]);
+            } else {
+                $pdo->exec('DELETE FROM user_information');
+            }
+        } catch (Exception $e) {}
+    }
+
+    dispatchN8nEmailServiceWebhook('delete_all_users', [
+        'event'           => 'DELETE_ALL_USERS',
+        'deleted_count'   => count($deletedEmails),
+        'deleted_emails'  => $deletedEmails,
+        'preserved_admin' => $preservedAdmin,
+    ]);
+
+    echo json_encode([
+        'success'       => true,
+        'deleted_count' => count($deletedEmails),
+        'message'       => 'Removed ' . count($deletedEmails) . ' employee account(s).',
+    ]);
+    exit();
+}
+
+// -----------------------------------------------------------------------------
+// ACTION: SYNC-USERS (Admin Portal)
+// -----------------------------------------------------------------------------
+if ($action === 'sync-users') {
+    $formattedUsers = [];
+    if ($pdo) {
+        try {
+            $rows = $pdo->query('SELECT email, full_name, department, role FROM user_information ORDER BY id ASC')->fetchAll();
+            foreach ($rows as $u) {
+                $formattedUsers[] = [
+                    'email'      => $u['email'],
+                    'username'   => $u['email'],
+                    'name'       => $u['full_name'],
+                    'full_name'  => $u['full_name'],
+                    'department' => $u['department'] ?? 'Engineering & IT',
+                    'role'       => $u['role'] ?? 'technical',
+                ];
+            }
+        } catch (Exception $e) {}
+    }
+
+    $statusCode = dispatchN8nEmailServiceWebhook('sync_users', [
+        'event' => 'SYNC_USERS',
+        'count' => count($formattedUsers),
+        'users' => $formattedUsers,
+    ]);
+
+    echo json_encode([
+        'success'        => true,
+        'count'          => count($formattedUsers),
+        'webhook_status' => $statusCode,
+        'message'        => 'Synced ' . count($formattedUsers) . ' employee record(s) to email directory.',
+    ]);
     exit();
 }
 
@@ -517,5 +644,5 @@ if ($action === 'delete-user') {
 http_response_code(400);
 echo json_encode([
     'success' => false,
-    'error'   => 'Invalid action. Supported actions: send-otp, verify-otp, list-users, add-user, update-user-role, delete-user.',
+    'error'   => 'Invalid action. Supported actions: send-otp, verify-otp, list-users, add-user, update-user-role, delete-user, delete-all-users, sync-users.',
 ]);

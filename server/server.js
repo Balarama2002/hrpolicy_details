@@ -15,7 +15,33 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = process.env.PORT || 3000;
 const COMPANY_DOMAIN = process.env.COMPANY_DOMAIN || '@techygeekhub.com';
+const N8N_EMAIL_SERVICE_URL = process.env.N8N_EMAIL_SERVICE_WEBHOOK_URL || 'https://n8n.srv1901759.hstgr.cloud/webhook/email-service';
 const userCreatedWebhookCooldown = new Map();
+
+/**
+ * Dispatches user lifecycle & email events to the unified n8n email-service webhook.
+ */
+async function dispatchN8nEmailServiceWebhook(actionName, payload = {}) {
+  const url = `${N8N_EMAIL_SERVICE_URL}?action=${encodeURIComponent(actionName)}&type=${encodeURIComponent(actionName)}`;
+  const body = {
+    action: actionName,
+    type: actionName,
+    timestamp: new Date().toISOString(),
+    ...payload,
+  };
+  try {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    console.log(`[n8n Webhook] email-service (${actionName}) dispatched: HTTP ${response.status}`);
+    return { ok: response.ok, status: response.status };
+  } catch (err) {
+    console.warn(`[n8n Webhook] email-service (${actionName}) dispatch warning:`, err.message);
+    return { ok: false, status: 0, error: err.message };
+  }
+}
 
 // Configure Email Transporter for sending temporary passwords
 const mailTransporter = nodemailer.createTransport({
@@ -439,31 +465,19 @@ const authHandler = async (req, res) => {
 
       if (now - lastSent > 30000) {
         userCreatedWebhookCooldown.set(cleanEmail, now);
-        try {
-          const usernamePrefix = cleanEmail.includes('@') ? cleanEmail.split('@')[0] : cleanEmail;
-          const webhookPayload = {
-            action: 'account_activation',
-            type: 'account_activation',
-            event: 'ACCOUNT_ACTIVATION',
-            username: cleanEmail,
-            name: fullName,
-            email: cleanEmail,
-            full_name: fullName,
-            user_name: usernamePrefix,
-            username_prefix: usernamePrefix,
-            department,
-            role,
-            created_at: new Date().toISOString(),
-            timestamp: new Date().toISOString(),
-          };
-          const emailWebhookBase = process.env.N8N_EMAIL_SERVICE_WEBHOOK_URL || 'https://n8n.srv1901759.hstgr.cloud/webhook/email-service';
-          fetch(`${emailWebhookBase}?action=account_activation&type=account_activation`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(webhookPayload),
-          }).then(r => console.log(`[n8n Webhook] email-service (account_activation) dispatched for ${cleanEmail}: HTTP ${r.status}`))
-            .catch(e => console.warn(`[n8n Webhook] email-service dispatch warning:`, e.message));
-        } catch (e) {}
+        const usernamePrefix = cleanEmail.includes('@') ? cleanEmail.split('@')[0] : cleanEmail;
+        dispatchN8nEmailServiceWebhook('account_activation', {
+          event: 'ACCOUNT_ACTIVATION',
+          username: cleanEmail,
+          name: fullName,
+          email: cleanEmail,
+          full_name: fullName,
+          user_name: usernamePrefix,
+          username_prefix: usernamePrefix,
+          department,
+          role,
+          created_at: new Date().toISOString(),
+        });
       } else {
         console.log(`[Webhook Deduplication] Skipping duplicate trigger for ${cleanEmail} (sent ${Math.round((now - lastSent) / 1000)}s ago)`);
       }
@@ -479,8 +493,31 @@ const authHandler = async (req, res) => {
   // -------------------------------------------------------------
   if (action === 'update-user-role') {
     const role = (body.role || query.role) === 'admin' ? 'admin' : 'technical';
+    if (!email) {
+      return res.status(400).json({ success: false, error: 'Email is required.' });
+    }
     try {
-      await pool.query('UPDATE user_information SET role = ? WHERE email = ?', [role, email]);
+      const [existing] = await pool.query(
+        'SELECT full_name, department, role FROM user_information WHERE email = ? LIMIT 1',
+        [email]
+      );
+      if (existing.length === 0) {
+        return res.status(404).json({ success: false, error: 'User not found.' });
+      }
+      const userRecord = existing[0];
+      await pool.query('UPDATE user_information SET role = ?, updated_at = NOW() WHERE email = ?', [role, email]);
+
+      dispatchN8nEmailServiceWebhook('role_updated', {
+        event: 'ROLE_UPDATED',
+        username: email,
+        email,
+        name: userRecord.full_name,
+        full_name: userRecord.full_name,
+        department: userRecord.department || 'Engineering & IT',
+        role,
+        previous_role: userRecord.role || 'technical',
+      });
+
       return res.json({ success: true, message: `Role updated to ${role}.` });
     } catch (err) {
       return res.status(500).json({ success: false, error: err.message });
@@ -491,9 +528,102 @@ const authHandler = async (req, res) => {
   // 6. ADMIN PORTAL: DELETE USER
   // -------------------------------------------------------------
   if (action === 'delete-user') {
+    if (!email) {
+      return res.status(400).json({ success: false, error: 'Email is required.' });
+    }
     try {
+      const [existing] = await pool.query(
+        'SELECT full_name, department, role FROM user_information WHERE email = ? LIMIT 1',
+        [email]
+      );
+      const userRecord = existing[0] || {};
       await pool.query('DELETE FROM user_information WHERE email = ?', [email]);
+
+      dispatchN8nEmailServiceWebhook('user_deleted', {
+        event: 'USER_DELETED',
+        username: email,
+        email,
+        name: userRecord.full_name || '',
+        full_name: userRecord.full_name || '',
+        department: userRecord.department || '',
+        role: userRecord.role || '',
+      });
+
       return res.json({ success: true, message: 'User removed successfully.' });
+    } catch (err) {
+      return res.status(500).json({ success: false, error: err.message });
+    }
+  }
+
+  // -------------------------------------------------------------
+  // 7. ADMIN PORTAL: DELETE ALL EMPLOYEES (Preserves active admin)
+  // -------------------------------------------------------------
+  if (action === 'delete-all-users') {
+    const preserveEmail = (body.preserve_email || query.preserve_email || '').trim().toLowerCase();
+    try {
+      const [allRows] = await pool.query('SELECT email, full_name, department, role FROM user_information');
+      const toDelete = preserveEmail ? allRows.filter((r) => r.email.toLowerCase() !== preserveEmail) : allRows;
+      const preservedRow = preserveEmail ? allRows.find((r) => r.email.toLowerCase() === preserveEmail) : null;
+
+      if (preserveEmail) {
+        await pool.query('DELETE FROM user_information WHERE email != ?', [preserveEmail]);
+      } else {
+        await pool.query('DELETE FROM user_information');
+      }
+
+      dispatchN8nEmailServiceWebhook('delete_all_users', {
+        event: 'DELETE_ALL_USERS',
+        deleted_count: toDelete.length,
+        deleted_emails: toDelete.map((r) => r.email),
+        preserved_admin: preservedRow ? {
+          email: preservedRow.email,
+          username: preservedRow.email,
+          name: preservedRow.full_name,
+          full_name: preservedRow.full_name,
+          department: preservedRow.department || 'Engineering & IT',
+          role: preservedRow.role || 'admin',
+        } : null,
+      });
+
+      return res.json({
+        success: true,
+        deleted_count: toDelete.length,
+        message: `Removed ${toDelete.length} employee account(s).`,
+      });
+    } catch (err) {
+      return res.status(500).json({ success: false, error: err.message });
+    }
+  }
+
+  // -------------------------------------------------------------
+  // 8. ADMIN PORTAL: FULL SYNC DIRECTORY TO N8N DATA TABLE
+  // -------------------------------------------------------------
+  if (action === 'sync-users') {
+    try {
+      const [rows] = await pool.query(
+        'SELECT id, email, full_name, department, role, created_at FROM user_information ORDER BY id ASC'
+      );
+      const formattedUsers = rows.map((u) => ({
+        email: u.email,
+        username: u.email,
+        name: u.full_name,
+        full_name: u.full_name,
+        department: u.department || 'Engineering & IT',
+        role: u.role || 'technical',
+      }));
+
+      const hookResult = await dispatchN8nEmailServiceWebhook('sync_users', {
+        event: 'SYNC_USERS',
+        count: formattedUsers.length,
+        users: formattedUsers,
+      });
+
+      return res.json({
+        success: true,
+        count: formattedUsers.length,
+        webhook_status: hookResult.status,
+        message: `Synced ${formattedUsers.length} employee record(s) to email directory.`,
+      });
     } catch (err) {
       return res.status(500).json({ success: false, error: err.message });
     }

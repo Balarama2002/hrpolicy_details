@@ -245,6 +245,29 @@ export const hostingerAuthService = {
   },
 
   /**
+   * ADMIN PORTAL: Deletes all employees except the active admin
+   * @param {string} preserveEmail
+   */
+  async deleteAllUsers(preserveEmail) {
+    return await requestApi('delete-all-users', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ preserve_email: preserveEmail || '' }),
+    });
+  },
+
+  /**
+   * ADMIN PORTAL: Triggers full directory sync with backend webhook
+   */
+  async syncUsers() {
+    return await requestApi('sync-users', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+  },
+
+  /**
    * Tests connection
    */
   async testConnection() {

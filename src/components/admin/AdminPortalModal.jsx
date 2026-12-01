@@ -19,7 +19,7 @@ import {
 } from '../../services/quotaService';
 
 export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
-  const { user: currentUser, listUsers, addUser, updateUserRole, deleteUser } = useAuth();
+  const { user: currentUser, listUsers, addUser, updateUserRole, deleteUser, deleteAllUsers, syncUsers } = useAuth();
   
   // Navigation tabs: 'users' | 'quotas'
   const [activeTab, setActiveTab] = useState('users');
@@ -28,6 +28,8 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
   // Users Directory state
   const [users, setUsers] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [isSyncingUsers, setIsSyncingUsers] = useState(false);
+  const [isDeletingAll, setIsDeletingAll] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
@@ -159,7 +161,7 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
     if (!newRole || targetUser.role === newRole) return;
     try {
       await updateUserRole(targetUser.email, newRole);
-      setSuccessMessage(`✓ Role for ${targetUser.full_name} updated to ${newRole.toUpperCase()}`);
+      setSuccessMessage(`✓ Role for ${targetUser.full_name} updated to ${newRole.toUpperCase()} & synced.`);
       await loadUsers();
     } catch (err) {
       setErrorMessage(err.message || 'Failed to update role.');
@@ -178,10 +180,49 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
 
     try {
       await deleteUser(targetUser.email);
-      setSuccessMessage(`✓ Removed user ${targetUser.full_name}`);
+      setSuccessMessage(`✓ Removed user ${targetUser.full_name} & synced directory.`);
       await loadUsers();
     } catch (err) {
       setErrorMessage(err.message || 'Failed to delete user.');
+    }
+  };
+
+  const handleDeleteAllUsers = async () => {
+    const removableCount = safeUsers.filter(u => u.email !== currentUser?.email).length;
+    if (removableCount === 0) {
+      setErrorMessage('No other employee accounts to delete.');
+      return;
+    }
+
+    if (!confirm(`Are you sure you want to remove ALL ${removableCount} other employee account(s)? Only your current admin account (${currentUser?.email}) will remain, and the synced directory will be cleared.`)) {
+      return;
+    }
+
+    setIsDeletingAll(true);
+    setErrorMessage('');
+    setSuccessMessage('');
+    try {
+      const res = await deleteAllUsers(currentUser?.email);
+      setSuccessMessage(`✓ Removed ${res.deleted_count ?? removableCount} employee account(s) & cleared synced directory.`);
+      await loadUsers();
+    } catch (err) {
+      setErrorMessage(err.message || 'Failed to remove employee accounts.');
+    } finally {
+      setIsDeletingAll(false);
+    }
+  };
+
+  const handleSyncUsers = async () => {
+    setIsSyncingUsers(true);
+    setErrorMessage('');
+    setSuccessMessage('');
+    try {
+      const res = await syncUsers();
+      setSuccessMessage(`✓ Directory synced (${res.count ?? safeUsers.length} active employee records).`);
+    } catch (err) {
+      setErrorMessage(err.message || 'Failed to sync directory.');
+    } finally {
+      setIsSyncingUsers(false);
     }
   };
 
@@ -441,15 +482,39 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
                 />
               </div>
 
-              <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
+              <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-end">
                 <button
                   type="button"
                   onClick={loadUsers}
-                  className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                  className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                   title="Refresh list"
                 >
                   <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
                 </button>
+
+                <button
+                  type="button"
+                  disabled={isSyncingUsers || isLoading}
+                  onClick={handleSyncUsers}
+                  className="px-3 py-2 rounded-xl text-xs font-semibold border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors flex items-center gap-1.5 cursor-pointer"
+                  title="Sync all employee records to connected directory"
+                >
+                  <Send className={`w-3.5 h-3.5 text-blue-500 ${isSyncingUsers ? 'animate-pulse' : ''}`} />
+                  <span>{isSyncingUsers ? 'Syncing...' : 'Sync Directory'}</span>
+                </button>
+
+                {safeUsers.some(u => u.email !== currentUser?.email) && (
+                  <button
+                    type="button"
+                    disabled={isDeletingAll || isLoading}
+                    onClick={handleDeleteAllUsers}
+                    className="px-3 py-2 rounded-xl text-xs font-semibold border border-rose-200 dark:border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 disabled:opacity-50 transition-colors flex items-center gap-1.5 cursor-pointer"
+                    title="Delete all employee accounts except your admin account"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>{isDeletingAll ? 'Removing...' : 'Delete All'}</span>
+                  </button>
+                )}
                 
                 <button
                   type="button"
