@@ -220,6 +220,31 @@ export const hostingerAuthService = {
   },
 
   /**
+   * ADMIN PORTAL: Bulk provisions multiple corporate users from CSV
+   * @param {Array<Object>} users
+   */
+  async bulkAddUsers(users) {
+    const payload = (users || []).map((u) => {
+      let email = (u.email || '').trim().toLowerCase();
+      if (email && !email.includes('@')) {
+        email = `${email}@techygeekhub.com`;
+      }
+      return {
+        email,
+        full_name: (u.full_name || u.fullName || '').trim(),
+        department: (u.department || 'Engineering & IT').trim() || 'Engineering & IT',
+        role: (u.role || 'technical').trim().toLowerCase() === 'admin' ? 'admin' : 'technical',
+      };
+    });
+
+    return await requestApi('bulk-add-users', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ users: payload }),
+    });
+  },
+
+  /**
    * ADMIN PORTAL: Updates role of an existing employee (admin vs technical)
    * @param {string} email 
    * @param {'admin'|'technical'} role 
@@ -229,6 +254,24 @@ export const hostingerAuthService = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, role }),
+    });
+  },
+
+  /**
+   * ADMIN PORTAL: Updates full_name, department, and role of an existing employee
+   * @param {string} email
+   * @param {{ full_name: string, department: string, role: 'admin'|'technical' }} updates
+   */
+  async updateUser(email, updates) {
+    return await requestApi('update-user', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email,
+        full_name: (updates.full_name || '').trim(),
+        department: (updates.department || 'Engineering & IT').trim() || 'Engineering & IT',
+        role: updates.role === 'admin' ? 'admin' : 'technical',
+      }),
     });
   },
 

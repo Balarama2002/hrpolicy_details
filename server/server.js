@@ -489,6 +489,118 @@ const authHandler = async (req, res) => {
   }
 
   // -------------------------------------------------------------
+  // 4B. ADMIN PORTAL: BULK ADD USERS (CSV IMPORT)
+  // -------------------------------------------------------------
+  if (action === 'bulk-add-users') {
+    const rawUsers = Array.isArray(body.users) ? body.users : [];
+    if (rawUsers.length === 0) {
+      return res.status(400).json({ success: false, error: 'No user records provided for bulk import.' });
+    }
+
+    try {
+      const [existingRows] = await pool.query('SELECT email FROM user_information');
+      const existingEmailSet = new Set(
+        existingRows.map((row) => String(row.email || '').trim().toLowerCase()).filter(Boolean)
+      );
+      const seenBatchEmails = new Set();
+
+      const added = [];
+      const skipped = [];
+      const failed = [];
+      const defaultHash = await bcrypt.hash('TechyGeekHub2026!', 10);
+
+      for (let i = 0; i < rawUsers.length; i += 1) {
+        const entry = rawUsers[i] || {};
+        const fullName = String(entry.full_name || entry.fullName || entry.name || '').trim();
+        let cleanEmail = String(entry.email || entry.corporate_email || '').trim().toLowerCase();
+        if (cleanEmail && !cleanEmail.includes('@')) {
+          cleanEmail = `${cleanEmail}${COMPANY_DOMAIN}`;
+        }
+        const department = String(entry.department || 'Engineering & IT').trim() || 'Engineering & IT';
+        const rawRole = String(entry.role || 'technical').trim().toLowerCase();
+
+        if (!fullName || !cleanEmail) {
+          failed.push({ email: cleanEmail, full_name: fullName, error: 'Full name and email are required.' });
+          continue;
+        }
+
+        if (!isValidCompanyEmail(cleanEmail)) {
+          failed.push({ email: cleanEmail, full_name: fullName, error: `Only ${COMPANY_DOMAIN} emails are allowed.` });
+          continue;
+        }
+
+        if (rawRole && rawRole !== 'admin' && rawRole !== 'technical') {
+          failed.push({ email: cleanEmail, full_name: fullName, error: `Invalid role "${rawRole}".` });
+          continue;
+        }
+
+        const role = rawRole === 'admin' ? 'admin' : 'technical';
+
+        if (existingEmailSet.has(cleanEmail) || seenBatchEmails.has(cleanEmail)) {
+          skipped.push({ email: cleanEmail, full_name: fullName, reason: 'Already exists.' });
+          continue;
+        }
+
+        seenBatchEmails.add(cleanEmail);
+
+        try {
+          const [result] = await pool.query(
+            'INSERT INTO user_information (email, full_name, department, role, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, NOW(), NOW())',
+            [cleanEmail, fullName, department, role, defaultHash]
+          );
+
+          const createdUser = {
+            id: String(result.insertId),
+            email: cleanEmail,
+            full_name: fullName,
+            department,
+            role,
+            created_at: new Date().toISOString(),
+            last_login: null,
+          };
+
+          added.push(createdUser);
+          existingEmailSet.add(cleanEmail);
+
+          const now = Date.now();
+          const lastSent = userCreatedWebhookCooldown.get(cleanEmail) || 0;
+          if (now - lastSent > 30000) {
+            userCreatedWebhookCooldown.set(cleanEmail, now);
+            const usernamePrefix = cleanEmail.includes('@') ? cleanEmail.split('@')[0] : cleanEmail;
+            dispatchN8nEmailServiceWebhook('account_activation', {
+              event: 'ACCOUNT_ACTIVATION',
+              username: cleanEmail,
+              name: fullName,
+              email: cleanEmail,
+              full_name: fullName,
+              user_name: usernamePrefix,
+              username_prefix: usernamePrefix,
+              department,
+              role,
+              created_at: new Date().toISOString(),
+            });
+          }
+        } catch (rowErr) {
+          failed.push({ email: cleanEmail, full_name: fullName, error: rowErr.message });
+        }
+      }
+
+      return res.json({
+        success: true,
+        added,
+        skipped,
+        failed,
+        added_count: added.length,
+        skipped_count: skipped.length,
+        failed_count: failed.length,
+        message: `Imported ${added.length} user(s)${skipped.length ? `, skipped ${skipped.length} duplicate(s)` : ''}${failed.length ? `, ${failed.length} failed` : ''}.`,
+      });
+    } catch (err) {
+      return res.status(500).json({ success: false, error: err.message });
+    }
+  }
+
+  // -------------------------------------------------------------
   // 5. ADMIN PORTAL: UPDATE USER ROLE
   // -------------------------------------------------------------
   if (action === 'update-user-role') {
@@ -519,6 +631,55 @@ const authHandler = async (req, res) => {
       });
 
       return res.json({ success: true, message: `Role updated to ${role}.` });
+    } catch (err) {
+      return res.status(500).json({ success: false, error: err.message });
+    }
+  }
+
+  // -------------------------------------------------------------
+  // 5B. ADMIN PORTAL: UPDATE USER DETAILS (NAME, DEPARTMENT, ROLE)
+  // -------------------------------------------------------------
+  if (action === 'update-user') {
+    const fullName = (body.full_name || body.fullName || '').trim();
+    const department = (body.department || 'Engineering & IT').trim() || 'Engineering & IT';
+    const role = body.role === 'admin' ? 'admin' : 'technical';
+
+    if (!email || !fullName) {
+      return res.status(400).json({ success: false, error: 'Email and full name are required.' });
+    }
+
+    try {
+      const [existing] = await pool.query(
+        'SELECT full_name, department, role FROM user_information WHERE email = ? LIMIT 1',
+        [email]
+      );
+      if (existing.length === 0) {
+        return res.status(404).json({ success: false, error: 'User not found.' });
+      }
+      const prev = existing[0];
+      await pool.query(
+        'UPDATE user_information SET full_name = ?, department = ?, role = ?, updated_at = NOW() WHERE email = ?',
+        [fullName, department, role, email]
+      );
+
+      if ((prev.role || 'technical') !== role) {
+        dispatchN8nEmailServiceWebhook('role_updated', {
+          event: 'ROLE_UPDATED',
+          username: email,
+          email,
+          name: fullName,
+          full_name: fullName,
+          department,
+          role,
+          previous_role: prev.role || 'technical',
+        });
+      }
+
+      return res.json({
+        success: true,
+        message: `Updated ${fullName}.`,
+        user: { email, full_name: fullName, department, role },
+      });
     } catch (err) {
       return res.status(500).json({ success: false, error: err.message });
     }

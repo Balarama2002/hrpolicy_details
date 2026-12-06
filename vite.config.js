@@ -429,6 +429,97 @@ function devApiPlugin() {
               }
 
               // -------------------------------------------------------------
+              // 4B. ADMIN PORTAL: BULK ADD USERS (CSV IMPORT)
+              // -------------------------------------------------------------
+              if (reqAction === 'bulk-add-users') {
+                const rawUsers = Array.isArray(body.users) ? body.users : [];
+                if (rawUsers.length === 0) {
+                  res.statusCode = 400;
+                  res.end(JSON.stringify({ success: false, error: 'No user records provided for bulk import.' }));
+                  return;
+                }
+
+                const added = [];
+                const skipped = [];
+                const failed = [];
+
+                for (let i = 0; i < rawUsers.length; i += 1) {
+                  const entry = rawUsers[i] || {};
+                  const fullName = String(entry.full_name || entry.fullName || entry.name || '').trim();
+                  let cleanEmail = String(entry.email || entry.corporate_email || '').trim().toLowerCase();
+                  if (cleanEmail && !cleanEmail.includes('@')) {
+                    cleanEmail = `${cleanEmail}@techygeekhub.com`;
+                  }
+                  const department = String(entry.department || 'Engineering & IT').trim() || 'Engineering & IT';
+                  const rawRole = String(entry.role || 'technical').trim().toLowerCase();
+
+                  if (!fullName || !cleanEmail) {
+                    failed.push({ email: cleanEmail, full_name: fullName, error: 'Full name and email are required.' });
+                    continue;
+                  }
+
+                  if (!cleanEmail.endsWith('@techygeekhub.com')) {
+                    failed.push({ email: cleanEmail, full_name: fullName, error: 'Only @techygeekhub.com emails are allowed.' });
+                    continue;
+                  }
+
+                  if (rawRole && rawRole !== 'admin' && rawRole !== 'technical') {
+                    failed.push({ email: cleanEmail, full_name: fullName, error: `Invalid role "${rawRole}".` });
+                    continue;
+                  }
+
+                  if (devUsers.has(cleanEmail)) {
+                    skipped.push({ email: cleanEmail, full_name: fullName, reason: 'Already exists.' });
+                    continue;
+                  }
+
+                  const role = rawRole === 'admin' ? 'admin' : 'technical';
+                  const newUser = {
+                    id: String(Date.now() + i),
+                    email: cleanEmail,
+                    full_name: fullName,
+                    department,
+                    role,
+                    created_at: new Date().toISOString(),
+                    last_login: null,
+                  };
+                  devUsers.set(cleanEmail, newUser);
+                  added.push(newUser);
+
+                  const now = Date.now();
+                  const lastSent = devUserWebhookCooldown.get(cleanEmail) || 0;
+                  if (now - lastSent > 30000) {
+                    devUserWebhookCooldown.set(cleanEmail, now);
+                    const usernamePrefix = cleanEmail.includes('@') ? cleanEmail.split('@')[0] : cleanEmail;
+                    dispatchDevN8nWebhook('account_activation', {
+                      event: 'ACCOUNT_ACTIVATION',
+                      username: cleanEmail,
+                      name: fullName,
+                      email: cleanEmail,
+                      full_name: fullName,
+                      user_name: usernamePrefix,
+                      username_prefix: usernamePrefix,
+                      department,
+                      role,
+                      created_at: new Date().toISOString(),
+                    });
+                  }
+                }
+
+                res.end(JSON.stringify({
+                  success: true,
+                  added,
+                  skipped,
+                  failed,
+                  added_count: added.length,
+                  skipped_count: skipped.length,
+                  failed_count: failed.length,
+                  message: `Imported ${added.length} user(s)${skipped.length ? `, skipped ${skipped.length} duplicate(s)` : ''}${failed.length ? `, ${failed.length} failed` : ''}.`,
+                }));
+                return;
+              }
+
+              // -------------------------------------------------------------
               // 5. ADMIN PORTAL: UPDATE USER ROLE
               // -------------------------------------------------------------
               if (reqAction === 'update-user-role') {
@@ -460,6 +551,52 @@ function devApiPlugin() {
                 res.end(JSON.stringify({
                   success: true,
                   message: `Role for ${user.full_name} updated to ${targetRole}.`,
+                  user,
+                }));
+                return;
+              }
+
+              // -------------------------------------------------------------
+              // 5B. ADMIN PORTAL: UPDATE USER DETAILS (NAME, DEPARTMENT, ROLE)
+              // -------------------------------------------------------------
+              if (reqAction === 'update-user') {
+                const fullName = (body.full_name || body.fullName || '').trim();
+                const department = (body.department || 'Engineering & IT').trim() || 'Engineering & IT';
+                const targetRole = body.role === 'admin' ? 'admin' : 'technical';
+                const user = devUsers.get(email);
+                if (!user) {
+                  res.statusCode = 404;
+                  res.end(JSON.stringify({ success: false, error: 'User not found.' }));
+                  return;
+                }
+                if (!fullName) {
+                  res.statusCode = 400;
+                  res.end(JSON.stringify({ success: false, error: 'Full name is required.' }));
+                  return;
+                }
+
+                const previousRole = user.role || 'technical';
+                user.full_name = fullName;
+                user.department = department;
+                user.role = targetRole;
+                devUsers.set(email, user);
+
+                if (previousRole !== targetRole) {
+                  dispatchDevN8nWebhook('role_updated', {
+                    event: 'ROLE_UPDATED',
+                    username: email,
+                    email,
+                    name: fullName,
+                    full_name: fullName,
+                    department,
+                    role: targetRole,
+                    previous_role: previousRole,
+                  });
+                }
+
+                res.end(JSON.stringify({
+                  success: true,
+                  message: `Updated ${fullName}.`,
                   user,
                 }));
                 return;

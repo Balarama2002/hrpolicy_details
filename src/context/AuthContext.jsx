@@ -126,11 +126,32 @@ export function AuthProvider({ children }) {
     return await hostingerAuthService.addUser(userData);
   }, []);
 
+  const bulkAddUsers = useCallback(async (users) => {
+    return await hostingerAuthService.bulkAddUsers(users);
+  }, []);
+
   const updateUserRole = useCallback(async (email, role) => {
     const res = await hostingerAuthService.updateUserRole(email, role);
     // If updating current user's role, update state
     if (user && user.email === email) {
       setUser(prev => ({ ...prev, role }));
+    }
+    return res;
+  }, [user]);
+
+  const updateUser = useCallback(async (email, updates) => {
+    const res = await hostingerAuthService.updateUser(email, updates);
+    if (user && user.email === email) {
+      setUser((prev) => ({
+        ...prev,
+        role: updates.role || prev.role,
+        full_name: updates.full_name || prev.full_name,
+        user_metadata: {
+          ...(prev.user_metadata || {}),
+          full_name: updates.full_name || prev.user_metadata?.full_name,
+          department: updates.department || prev.user_metadata?.department,
+        },
+      }));
     }
     return res;
   }, [user]);
@@ -164,7 +185,9 @@ export function AuthProvider({ children }) {
     signOut,
     listUsers,
     addUser,
+    bulkAddUsers,
     updateUserRole,
+    updateUser,
     deleteUser,
     deleteAllUsers,
     syncUsers,

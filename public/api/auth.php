@@ -489,6 +489,132 @@ if ($action === 'add-user') {
 }
 
 // -----------------------------------------------------------------------------
+// ACTION: BULK-ADD-USERS (Admin Portal CSV Import)
+// -----------------------------------------------------------------------------
+if ($action === 'bulk-add-users') {
+    $rawUsers = $inputData['users'] ?? [];
+    if (!is_array($rawUsers) || count($rawUsers) === 0) {
+        http_response_code(400);
+        echo json_encode(['success' => false, 'error' => 'No user records provided for bulk import.']);
+        exit();
+    }
+
+    $existingEmails = [];
+    if ($pdo) {
+        try {
+            $stmt = $pdo->query('SELECT email FROM user_information');
+            foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $existingEmail) {
+                $existingEmails[strtolower(trim((string)$existingEmail))] = true;
+            }
+        } catch (Exception $e) {
+            // Continue with empty set if query fails
+        }
+    }
+
+    $added = [];
+    $skipped = [];
+    $failed = [];
+    $seenBatch = [];
+    $defaultHash = password_hash('TechyGeekHub2026!', PASSWORD_BCRYPT);
+
+    foreach ($rawUsers as $entry) {
+        if (!is_array($entry)) continue;
+        $fullName   = trim($entry['full_name'] ?? ($entry['fullName'] ?? ($entry['name'] ?? '')));
+        $email      = strtolower(trim($entry['email'] ?? ($entry['corporate_email'] ?? '')));
+        if ($email !== '' && strpos($email, '@') === false) {
+            $email .= $COMPANY_DOMAIN;
+        }
+        $department = trim($entry['department'] ?? 'Engineering & IT');
+        if ($department === '') $department = 'Engineering & IT';
+        $rawRole    = strtolower(trim($entry['role'] ?? 'technical'));
+
+        if ($email === '' || $fullName === '') {
+            $failed[] = ['email' => $email, 'full_name' => $fullName, 'error' => 'Full Name and Corporate Email are required.'];
+            continue;
+        }
+
+        if (!isValidCompanyEmail($email, $COMPANY_DOMAIN)) {
+            $failed[] = ['email' => $email, 'full_name' => $fullName, 'error' => "Only company emails ({$COMPANY_DOMAIN}) can be provisioned."];
+            continue;
+        }
+
+        if ($rawRole !== '' && $rawRole !== 'admin' && $rawRole !== 'technical') {
+            $failed[] = ['email' => $email, 'full_name' => $fullName, 'error' => "Invalid role '{$rawRole}'."];
+            continue;
+        }
+
+        $role = $rawRole === 'admin' ? 'admin' : 'technical';
+
+        if (isset($existingEmails[$email]) || isset($seenBatch[$email])) {
+            $skipped[] = ['email' => $email, 'full_name' => $fullName, 'reason' => 'Already exists.'];
+            continue;
+        }
+
+        $seenBatch[$email] = true;
+
+        try {
+            if ($pdo) {
+                $insert = $pdo->prepare('INSERT INTO user_information (email, full_name, department, role, password_hash, created_at, updated_at) VALUES (:email, :name, :dept, :role, :pass, NOW(), NOW())');
+                $insert->execute([
+                    ':email' => $email,
+                    ':name'  => $fullName,
+                    ':dept'  => $department,
+                    ':role'  => $role,
+                    ':pass'  => $defaultHash,
+                ]);
+                $id = $pdo->lastInsertId();
+            } else {
+                $id = (string)time();
+            }
+
+            $added[] = [
+                'id'         => (string)$id,
+                'email'      => $email,
+                'full_name'  => $fullName,
+                'department' => $department,
+                'role'       => $role,
+                'created_at' => date('c'),
+                'last_login' => null,
+            ];
+            $existingEmails[$email] = true;
+
+            $lockFile = sys_get_temp_dir() . '/tgh_user_created_' . md5($email) . '.lock';
+            $lastSent = file_exists($lockFile) ? (int)@file_get_contents($lockFile) : 0;
+            if (time() - $lastSent > 30) {
+                @file_put_contents($lockFile, (string)time());
+                $usernamePrefix = strpos($email, '@') !== false ? explode('@', $email)[0] : $email;
+                dispatchN8nEmailServiceWebhook('account_activation', [
+                    'event'           => 'ACCOUNT_ACTIVATION',
+                    'username'        => $email,
+                    'name'            => $fullName,
+                    'email'           => $email,
+                    'full_name'       => $fullName,
+                    'user_name'       => $usernamePrefix,
+                    'username_prefix' => $usernamePrefix,
+                    'department'      => $department,
+                    'role'            => $role,
+                    'created_at'      => date('c'),
+                ]);
+            }
+        } catch (Exception $e) {
+            $failed[] = ['email' => $email, 'full_name' => $fullName, 'error' => $e->getMessage()];
+        }
+    }
+
+    echo json_encode([
+        'success'       => true,
+        'added'         => $added,
+        'skipped'       => $skipped,
+        'failed'        => $failed,
+        'added_count'   => count($added),
+        'skipped_count' => count($skipped),
+        'failed_count'  => count($failed),
+        'message'       => 'Imported ' . count($added) . ' user(s).',
+    ]);
+    exit();
+}
+
+// -----------------------------------------------------------------------------
 // ACTION: UPDATE-USER-ROLE (Admin Portal)
 // -----------------------------------------------------------------------------
 if ($action === 'update-user-role') {
@@ -519,6 +645,60 @@ if ($action === 'update-user-role') {
     ]);
 
     echo json_encode(['success' => true, 'message' => "Role updated to {$role}."]);
+    exit();
+}
+
+// -----------------------------------------------------------------------------
+// ACTION: UPDATE-USER (Admin Portal)
+// -----------------------------------------------------------------------------
+if ($action === 'update-user') {
+    $email      = strtolower(trim($inputData['email'] ?? ''));
+    $fullName   = trim($inputData['full_name'] ?? ($inputData['fullName'] ?? ''));
+    $department = trim($inputData['department'] ?? 'Engineering & IT');
+    if ($department === '') $department = 'Engineering & IT';
+    $role       = ($inputData['role'] ?? '') === 'admin' ? 'admin' : 'technical';
+    $userRecord = null;
+
+    if ($email === '' || $fullName === '') {
+        http_response_code(400);
+        echo json_encode(['success' => false, 'error' => 'Email and full name are required.']);
+        exit();
+    }
+
+    if ($pdo) {
+        try {
+            $sel = $pdo->prepare('SELECT full_name, department, role FROM user_information WHERE email = :email LIMIT 1');
+            $sel->execute([':email' => $email]);
+            $userRecord = $sel->fetch();
+
+            $update = $pdo->prepare('UPDATE user_information SET full_name = :name, department = :dept, role = :role, updated_at = NOW() WHERE email = :email');
+            $update->execute([
+                ':name'  => $fullName,
+                ':dept'  => $department,
+                ':role'  => $role,
+                ':email' => $email,
+            ]);
+        } catch (Exception $e) {}
+    }
+
+    if (($userRecord['role'] ?? 'technical') !== $role) {
+        dispatchN8nEmailServiceWebhook('role_updated', [
+            'event'         => 'ROLE_UPDATED',
+            'username'      => $email,
+            'email'         => $email,
+            'name'          => $fullName,
+            'full_name'     => $fullName,
+            'department'    => $department,
+            'role'          => $role,
+            'previous_role' => $userRecord['role'] ?? 'technical',
+        ]);
+    }
+
+    echo json_encode([
+        'success' => true,
+        'message' => "Updated {$fullName}.",
+        'user'    => ['email' => $email, 'full_name' => $fullName, 'department' => $department, 'role' => $role],
+    ]);
     exit();
 }
 

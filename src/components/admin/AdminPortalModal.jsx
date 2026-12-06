@@ -2,10 +2,12 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
   Users, UserPlus, Shield, X, Check, AlertCircle, Loader2, 
   Trash2, RefreshCw, RotateCcw, Crown, Code2, Mail, Building, Clock, Search, ChevronDown, ChevronUp,
-  Zap, Send, Bell, Sliders, MessageSquare, AlertTriangle, CheckCircle2, Plus, Minus
+  Zap, Send, Bell, Sliders, MessageSquare, AlertTriangle, CheckCircle2, Plus, Minus,
+  Upload, Download, FileSpreadsheet, Pencil
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { validateCompanyEmail } from '../../utils/validation';
+import { parseUsersCsv, revalidateBulkRows, SAMPLE_USERS_CSV } from '../../utils/csvUsers';
 import { 
   getQuotaConfig, 
   saveQuotaConfig, 
@@ -19,7 +21,7 @@ import {
 } from '../../services/quotaService';
 
 export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
-  const { user: currentUser, listUsers, addUser, updateUserRole, deleteUser, deleteAllUsers, syncUsers } = useAuth();
+  const { user: currentUser, listUsers, addUser, bulkAddUsers, updateUserRole, updateUser, deleteUser, deleteAllUsers, syncUsers } = useAuth();
   
   // Navigation tabs: 'users' | 'quotas'
   const [activeTab, setActiveTab] = useState('users');
@@ -41,6 +43,19 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
   const [newRole, setNewRole] = useState('technical');
   const [newDepartment, setNewDepartment] = useState('Engineering & IT');
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // Bulk CSV Upload State
+  const [isBulkUploading, setIsBulkUploading] = useState(false);
+  const [bulkFileName, setBulkFileName] = useState('');
+  const [bulkRows, setBulkRows] = useState([]);
+  const [bulkParseError, setBulkParseError] = useState('');
+  const [isImportingBulk, setIsImportingBulk] = useState(false);
+  const bulkFileInputRef = useRef(null);
+
+  // Inline Directory User Edit State
+  const [editingUserEmail, setEditingUserEmail] = useState(null);
+  const [editUserForm, setEditUserForm] = useState({ full_name: '', department: '', role: 'technical' });
+  const [isSavingUserEdit, setIsSavingUserEdit] = useState(false);
 
   // Quota & Teams Alerting State
   const [quotaConfig, setQuotaConfig] = useState(getQuotaConfig());
@@ -71,6 +86,11 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
     if (isOpen) {
       loadUsers();
       setIsAdding(false);
+      setIsBulkUploading(false);
+      setBulkFileName('');
+      setBulkRows([]);
+      setBulkParseError('');
+      setEditingUserEmail(null);
       setSuccessMessage('');
       setErrorMessage('');
       setQuotaConfig(getQuotaConfig());
@@ -223,6 +243,124 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
       setErrorMessage(err.message || 'Failed to sync directory.');
     } finally {
       setIsSyncingUsers(false);
+    }
+  };
+
+  // -------------------------------------------------------------
+  // BULK CSV UPLOAD HANDLERS
+  // -------------------------------------------------------------
+  const resetBulkUpload = () => {
+    setBulkFileName('');
+    setBulkRows([]);
+    setBulkParseError('');
+    if (bulkFileInputRef.current) {
+      bulkFileInputRef.current.value = '';
+    }
+  };
+
+  const handleBulkFile = async (file) => {
+    if (!file) return;
+    setBulkParseError('');
+    setErrorMessage('');
+    setSuccessMessage('');
+    setBulkFileName(file.name);
+
+    try {
+      const text = await file.text();
+      const { error, rows } = parseUsersCsv(text, safeUsers);
+      if (error) {
+        setBulkParseError(error);
+        setBulkRows([]);
+        return;
+      }
+      setBulkRows(rows);
+    } catch (err) {
+      setBulkParseError(err.message || 'Failed to read CSV file.');
+      setBulkRows([]);
+    }
+  };
+
+  const handleDownloadSampleCsv = () => {
+    const blob = new Blob([SAMPLE_USERS_CSV], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', 'tgh_users_template.csv');
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleBulkRowChange = (index, field, value) => {
+    setBulkRows((prev) => {
+      const updated = prev.map((row, idx) => (idx === index ? { ...row, [field]: value } : row));
+      return revalidateBulkRows(updated, safeUsers);
+    });
+  };
+
+  const handleRemoveBulkRow = (index) => {
+    setBulkRows((prev) => {
+      const updated = prev.filter((_, idx) => idx !== index);
+      return revalidateBulkRows(updated, safeUsers);
+    });
+  };
+
+  const handleStartEditUser = (targetUser) => {
+    setEditingUserEmail(targetUser.email);
+    setEditUserForm({
+      full_name: targetUser.full_name || '',
+      department: targetUser.department || 'Engineering & IT',
+      role: targetUser.role === 'admin' ? 'admin' : 'technical',
+    });
+  };
+
+  const handleSaveUserEdit = async (email) => {
+    if (!editUserForm.full_name.trim()) {
+      setErrorMessage('Employee full name is required.');
+      return;
+    }
+    setIsSavingUserEdit(true);
+    setErrorMessage('');
+    setSuccessMessage('');
+    try {
+      await updateUser(email, editUserForm);
+      setSuccessMessage(`✓ Updated details for ${editUserForm.full_name.trim()} (${email}).`);
+      setEditingUserEmail(null);
+      await loadUsers();
+    } catch (err) {
+      setErrorMessage(err.message || 'Failed to update user details.');
+    } finally {
+      setIsSavingUserEdit(false);
+    }
+  };
+
+  const handleImportBulkUsers = async () => {
+    const validRows = bulkRows.filter((r) => r.status === 'valid');
+    if (validRows.length === 0 || isImportingBulk) return;
+
+    setIsImportingBulk(true);
+    setErrorMessage('');
+    setSuccessMessage('');
+
+    try {
+      const res = await bulkAddUsers(validRows);
+      const addedCount = res.added_count ?? res.added?.length ?? validRows.length;
+      const skippedCount = res.skipped_count ?? res.skipped?.length ?? 0;
+      const failedCount = res.failed_count ?? res.failed?.length ?? 0;
+
+      const summaryParts = [`✓ Imported ${addedCount} user(s) into the database`];
+      if (skippedCount > 0) summaryParts.push(`skipped ${skippedCount} duplicate(s)`);
+      if (failedCount > 0) summaryParts.push(`${failedCount} failed`);
+      setSuccessMessage(`${summaryParts.join(', ')}.`);
+
+      resetBulkUpload();
+      setIsBulkUploading(false);
+      await loadUsers();
+    } catch (err) {
+      setErrorMessage(err.message || 'Failed to bulk import users.');
+    } finally {
+      setIsImportingBulk(false);
     }
   };
 
@@ -518,7 +656,24 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
                 
                 <button
                   type="button"
-                  onClick={() => setIsAdding(!isAdding)}
+                  onClick={() => {
+                    const next = !isBulkUploading;
+                    setIsBulkUploading(next);
+                    if (next) setIsAdding(false);
+                  }}
+                  className="px-3.5 py-2 rounded-xl text-xs font-semibold border border-indigo-200 dark:border-indigo-500/30 text-indigo-700 dark:text-indigo-300 bg-indigo-50/70 dark:bg-indigo-500/10 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 transition-colors flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{isBulkUploading ? 'Close CSV Upload' : 'Bulk Upload CSV'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !isAdding;
+                    setIsAdding(next);
+                    if (next) setIsBulkUploading(false);
+                  }}
                   className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-blue-600 hover:bg-blue-500 active:scale-95 transition-all shadow-md shadow-blue-500/20 flex items-center gap-1.5 cursor-pointer"
                 >
                   <UserPlus className="w-4 h-4" />
@@ -526,6 +681,231 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
                 </button>
               </div>
             </div>
+
+            {/* Collapsible Bulk CSV Upload Panel */}
+            {isBulkUploading && (
+              <div className="p-5 rounded-2xl bg-indigo-50/50 dark:bg-slate-800/50 border border-indigo-200/80 dark:border-slate-700/80 space-y-4 animate-fadeIn">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-indigo-100 dark:border-slate-700 pb-3">
+                  <div>
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400 flex items-center gap-2">
+                      <FileSpreadsheet className="w-4 h-4" />
+                      Bulk Upload Users via CSV
+                    </h4>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                      Expected columns: <span className="font-semibold text-slate-700 dark:text-slate-200">Full Name *</span>, <span className="font-semibold text-slate-700 dark:text-slate-200">Corporate Email *</span>, <span className="font-semibold text-slate-700 dark:text-slate-200">Department</span>, <span className="font-semibold text-slate-700 dark:text-slate-200">Role</span> (<code className="font-mono">technical</code> or <code className="font-mono">admin</code>)
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleDownloadSampleCsv}
+                    className="px-3 py-1.5 rounded-xl text-[11px] font-semibold border border-indigo-200 dark:border-indigo-500/30 text-indigo-700 dark:text-indigo-300 bg-white dark:bg-slate-900 hover:bg-indigo-50 dark:hover:bg-slate-800 transition-colors flex items-center gap-1.5 self-start sm:self-auto cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Download Sample CSV</span>
+                  </button>
+                </div>
+
+                {/* File Drop Zone */}
+                <div
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const droppedFile = e.dataTransfer?.files?.[0];
+                    if (droppedFile) handleBulkFile(droppedFile);
+                  }}
+                  className="p-4 rounded-xl border-2 border-dashed border-indigo-200 dark:border-slate-700 bg-white/80 dark:bg-slate-950/60 flex flex-col sm:flex-row items-center justify-between gap-3"
+                >
+                  <div className="flex items-center gap-3 text-xs text-slate-600 dark:text-slate-300">
+                    <div className="w-9 h-9 rounded-xl bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                      <Upload className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <div className="font-semibold text-slate-800 dark:text-white">
+                        {bulkFileName ? `Selected: ${bulkFileName}` : 'Choose a CSV file or drag & drop it here'}
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        Only @techygeekhub.com corporate emails are accepted. Duplicates are automatically skipped.
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <input
+                      ref={bulkFileInputRef}
+                      type="file"
+                      accept=".csv,text/csv"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file) handleBulkFile(file);
+                      }}
+                      className="hidden"
+                    />
+                    {bulkFileName && (
+                      <button
+                        type="button"
+                        onClick={resetBulkUpload}
+                        className="px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => bulkFileInputRef.current?.click()}
+                      className="px-3.5 py-1.5 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-500 transition-colors cursor-pointer"
+                    >
+                      {bulkFileName ? 'Choose Another File' : 'Select CSV File'}
+                    </button>
+                  </div>
+                </div>
+
+                {bulkParseError && (
+                  <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-xs text-rose-600 dark:text-rose-400 flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{bulkParseError}</span>
+                  </div>
+                )}
+
+                {/* Parsed CSV Preview */}
+                {bulkRows.length > 0 && (
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold">
+                      <span className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-900 text-slate-700 dark:text-slate-300">
+                        Total: {bulkRows.length}
+                      </span>
+                      <span className="px-2.5 py-1 rounded-lg bg-emerald-500/10 text-emerald-700 dark:text-emerald-400">
+                        Ready: {bulkRows.filter((r) => r.status === 'valid').length}
+                      </span>
+                      <span className="px-2.5 py-1 rounded-lg bg-amber-500/10 text-amber-700 dark:text-amber-400">
+                        Duplicates: {bulkRows.filter((r) => r.status === 'duplicate').length}
+                      </span>
+                      <span className="px-2.5 py-1 rounded-lg bg-rose-500/10 text-rose-700 dark:text-rose-400">
+                        Invalid: {bulkRows.filter((r) => r.status === 'invalid').length}
+                      </span>
+                    </div>
+
+                    <div className="max-h-56 overflow-y-auto border border-slate-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-950/60">
+                      <table className="w-full text-left text-[11px] border-collapse">
+                        <thead className="sticky top-0 bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 uppercase text-[10px]">
+                          <tr>
+                            <th className="py-2 px-3">Row</th>
+                            <th className="py-2 px-3">Full Name</th>
+                            <th className="py-2 px-3">Corporate Email</th>
+                            <th className="py-2 px-3">Department</th>
+                            <th className="py-2 px-3">Role</th>
+                            <th className="py-2 px-3">Status</th>
+                            <th className="py-2 px-3 text-right">Remove</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
+                          {bulkRows.map((row, index) => (
+                            <tr key={`${row.rowNumber}-${index}`}>
+                              <td className="py-1.5 px-3 font-mono text-slate-400">{row.rowNumber}</td>
+                              <td className="py-1.5 px-2">
+                                <input
+                                  type="text"
+                                  value={row.full_name}
+                                  onChange={(e) => handleBulkRowChange(index, 'full_name', e.target.value)}
+                                  placeholder="Full Name"
+                                  className="w-full min-w-[130px] px-2 py-1 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                                />
+                              </td>
+                              <td className="py-1.5 px-2">
+                                <input
+                                  type="text"
+                                  value={row.email}
+                                  onChange={(e) => handleBulkRowChange(index, 'email', e.target.value)}
+                                  placeholder="user@techygeekhub.com"
+                                  className="w-full min-w-[165px] px-2 py-1 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-mono text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                                />
+                              </td>
+                              <td className="py-1.5 px-2">
+                                <input
+                                  type="text"
+                                  value={row.department}
+                                  onChange={(e) => handleBulkRowChange(index, 'department', e.target.value)}
+                                  placeholder="Engineering & IT"
+                                  className="w-full min-w-[120px] px-2 py-1 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                                />
+                              </td>
+                              <td className="py-1.5 px-2">
+                                <select
+                                  value={row.role}
+                                  onChange={(e) => handleBulkRowChange(index, 'role', e.target.value)}
+                                  className={`px-2 py-1 rounded-lg border text-[11px] font-bold focus:outline-none focus:ring-1 focus:ring-indigo-500 cursor-pointer ${
+                                    row.role === 'admin'
+                                      ? 'bg-purple-500/10 text-purple-700 dark:text-purple-300 border-purple-500/30'
+                                      : 'bg-blue-500/10 text-blue-700 dark:text-blue-300 border-blue-500/30'
+                                  }`}
+                                >
+                                  <option value="technical" className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100">Technical</option>
+                                  <option value="admin" className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100">Admin</option>
+                                </select>
+                              </td>
+                              <td className="py-1.5 px-3">
+                                {row.status === 'valid' ? (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 font-semibold whitespace-nowrap">
+                                    <Check className="w-3 h-3" /> Ready
+                                  </span>
+                                ) : row.status === 'duplicate' ? (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-700 dark:text-amber-400 font-semibold whitespace-nowrap" title={row.reason}>
+                                    Skip: {row.reason}
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-500/10 text-rose-700 dark:text-rose-400 font-semibold whitespace-nowrap" title={row.reason}>
+                                    Invalid: {row.reason}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-1.5 px-3 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveBulkRow(index)}
+                                  className="p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-500/10 transition-colors cursor-pointer"
+                                  title="Remove row from import"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex justify-end gap-2 pt-2 border-t border-indigo-100 dark:border-slate-700">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetBulkUpload();
+                      setIsBulkUploading(false);
+                    }}
+                    className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isImportingBulk || bulkRows.filter((r) => r.status === 'valid').length === 0}
+                    onClick={handleImportBulkUsers}
+                    className="px-5 py-2 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 transition-all flex items-center gap-1.5 shadow-sm cursor-pointer"
+                  >
+                    {isImportingBulk ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>Importing...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Import {bulkRows.filter((r) => r.status === 'valid').length} Valid User(s)</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Collapsible Provisioning Form */}
             {isAdding && (
@@ -659,37 +1039,64 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
                     filteredUsers.map((u) => {
                       const isUserAdmin = u.role === 'admin';
                       const isSelf = u.email === currentUser?.email;
+                      const isEditingRow = editingUserEmail === u.email;
 
                       return (
                         <tr key={u.email} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/30 transition-colors">
                           <td className="py-3 px-4 font-semibold text-slate-900 dark:text-white flex items-center gap-2">
-                            <div className={`w-7 h-7 rounded-lg flex items-center justify-center font-bold text-xs ${
+                            <div className={`w-7 h-7 rounded-lg flex items-center justify-center font-bold text-xs shrink-0 ${
                               isUserAdmin 
                                 ? 'bg-purple-500/15 text-purple-600 dark:text-purple-400' 
                                 : 'bg-blue-500/15 text-blue-600 dark:text-blue-400'
                             }`}>
-                              {(u.full_name || 'U')[0].toUpperCase()}
+                              {((isEditingRow ? editUserForm.full_name : u.full_name) || 'U')[0].toUpperCase()}
                             </div>
-                            <span>{u.full_name}</span>
-                            {isSelf && (
-                              <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                                You
-                              </span>
+                            {isEditingRow ? (
+                              <input
+                                type="text"
+                                value={editUserForm.full_name}
+                                onChange={(e) => setEditUserForm((prev) => ({ ...prev, full_name: e.target.value }))}
+                                className="w-full min-w-[140px] px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-blue-400 text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+                              />
+                            ) : (
+                              <>
+                                <span>{u.full_name}</span>
+                                {isSelf && (
+                                  <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                                    You
+                                  </span>
+                                )}
+                              </>
                             )}
                           </td>
                           <td className="py-3 px-4 font-mono text-slate-600 dark:text-slate-300">
                             {u.email}
                           </td>
                           <td className="py-3 px-4 text-slate-500 dark:text-slate-400">
-                            {u.department || 'Engineering & IT'}
+                            {isEditingRow ? (
+                              <input
+                                type="text"
+                                value={editUserForm.department}
+                                onChange={(e) => setEditUserForm((prev) => ({ ...prev, department: e.target.value }))}
+                                className="w-full min-w-[120px] px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-blue-400 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+                              />
+                            ) : (
+                              u.department || 'Engineering & IT'
+                            )}
                           </td>
                           <td className="py-3 px-4">
                             <div className="relative inline-flex items-center">
                               <select
-                                value={u.role || 'technical'}
-                                onChange={(e) => handleRoleChange(u, e.target.value)}
+                                value={isEditingRow ? editUserForm.role : (u.role || 'technical')}
+                                onChange={(e) => {
+                                  if (isEditingRow) {
+                                    setEditUserForm((prev) => ({ ...prev, role: e.target.value }));
+                                  } else {
+                                    handleRoleChange(u, e.target.value);
+                                  }
+                                }}
                                 className={`text-[11px] font-bold rounded-xl pl-2.5 pr-7 py-1.5 border appearance-none cursor-pointer transition-all shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500/30 ${
-                                  isUserAdmin
+                                  (isEditingRow ? editUserForm.role === 'admin' : isUserAdmin)
                                     ? 'bg-purple-500/10 text-purple-600 dark:text-purple-400 border-purple-500/30 hover:border-purple-500/50'
                                     : 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/30 hover:border-blue-500/50'
                                 }`}
@@ -708,15 +1115,50 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
                             {u.last_login ? new Date(u.last_login).toLocaleDateString() : 'Never logged in'}
                           </td>
                           <td className="py-3 px-4 text-right">
-                            <button
-                              type="button"
-                              disabled={isSelf}
-                              onClick={() => handleDeleteUser(u)}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-500/10 transition-colors cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
-                              title={isSelf ? 'Cannot delete yourself' : 'Remove user'}
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            <div className="inline-flex items-center gap-1">
+                              {isEditingRow ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={isSavingUserEdit}
+                                    onClick={() => handleSaveUserEdit(u.email)}
+                                    className="p-1.5 rounded-lg text-emerald-600 hover:bg-emerald-500/10 transition-colors cursor-pointer disabled:opacity-40"
+                                    title="Save changes"
+                                  >
+                                    {isSavingUserEdit ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isSavingUserEdit}
+                                    onClick={() => setEditingUserEmail(null)}
+                                    className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                                    title="Cancel edit"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                </>
+                              ) : (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleStartEditUser(u)}
+                                    className="p-1.5 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-blue-500/10 transition-colors cursor-pointer"
+                                    title="Edit user details"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isSelf}
+                                    onClick={() => handleDeleteUser(u)}
+                                    className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-500/10 transition-colors cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+                                    title={isSelf ? 'Cannot delete yourself' : 'Remove user'}
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </>
+                              )}
+                            </div>
                           </td>
                         </tr>
                       );
