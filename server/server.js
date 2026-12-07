@@ -980,8 +980,19 @@ const quotaHandler = async (req, res) => {
       return res.status(503).json({ success: false, error: 'Database service is initializing' });
     }
 
-    // Load settings from quota_settings table
-    const [rows] = await pool.query('SELECT * FROM quota_settings WHERE id = 1 LIMIT 1');
+    // Load settings from quota_settings table (ensure row id=1 exists so updates never silently affect 0 rows)
+    let [rows] = await pool.query('SELECT * FROM quota_settings WHERE id = 1 LIMIT 1');
+    if (rows.length === 0) {
+      try {
+        await pool.query(
+          `INSERT IGNORE INTO quota_settings (id, daily_message_limit, daily_token_limit, alert_interval_hours, teams_webhook_url, resets_json)
+           VALUES (1, 5, 25000, 6, 'https://n8n.srv1901759.hstgr.cloud/webhook/quota-alert', '{}')`
+        );
+        [rows] = await pool.query('SELECT * FROM quota_settings WHERE id = 1 LIMIT 1');
+      } catch (initErr) {
+        console.warn('[Quota] Could not auto-initialize quota_settings row 1:', initErr.message);
+      }
+    }
     const settings = rows[0] || {
       daily_message_limit: 5,
       daily_token_limit: 25000,
@@ -1099,15 +1110,30 @@ const quotaHandler = async (req, res) => {
         return false;
       };
 
-      // Find user-specific reset timestamp if any (strict match on email or exact full name)
+      // Find user-specific reset timestamp if any:
+      // 1. Exact email match (when both sides have email)
+      // 2. Exact full name match (works even when Teams bot only passes ?user=Name without ?email=)
+      // 3. Strong multi-word overlap (>= 2 distinct 3+ letter words) for inverted name orders, avoiding 1-word collisions
       let empResetTime = 0;
+      const targetWords = targetName ? targetName.split(/\s+/).filter(w => w.length >= 3) : [];
       for (const [key, resetObj] of Object.entries(resets || {})) {
         const k = key.toLowerCase();
         const rEmail = String(resetObj?.employeeEmail || resetObj?.email || '').trim().toLowerCase();
-        const rName = String(resetObj?.employeeName || k).trim().toLowerCase();
+        const rName = String(resetObj?.employeeName || (k.includes('@') ? '' : k)).trim().toLowerCase();
+
         const isEmailMatch = Boolean(targetEmail && ((rEmail && rEmail === targetEmail) || k === targetEmail));
-        const isNameMatch = Boolean(targetName && !rEmail && rName === targetName);
-        if (isEmailMatch || isNameMatch) {
+        const isExactNameMatch = Boolean(targetName && rName && rName === targetName);
+
+        let isMultiWordNameMatch = false;
+        if (!isEmailMatch && !isExactNameMatch && targetWords.length >= 2 && rName) {
+          const rWords = rName.split(/\s+/).filter(w => w.length >= 3);
+          const overlapCount = targetWords.filter(w => rWords.includes(w)).length;
+          if (overlapCount >= 2) {
+            isMultiWordNameMatch = true;
+          }
+        }
+
+        if (isEmailMatch || ( (!targetEmail || !rEmail || rEmail === targetEmail) && (isExactNameMatch || isMultiWordNameMatch) )) {
           const t = resetObj.timestamp || (resetObj.resetAt ? new Date(resetObj.resetAt).getTime() : 0);
           if (t > empResetTime) empResetTime = t;
         }

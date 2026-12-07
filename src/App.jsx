@@ -75,8 +75,11 @@ export default function App() {
       const data = await fetchAuditLogs(config);
       setLogs(data);
 
-      // Synchronize latest quota limits and resets from database
-      syncQuotaConfigFromServer().then(() => setQuotaTick(t => t + 1)).catch(() => {});
+      // Synchronize latest quota limits and resets from database BEFORE checking for alerts
+      try {
+        await syncQuotaConfigFromServer();
+        setQuotaTick(t => t + 1);
+      } catch {}
 
       // Proactively check for daily message/token limit breaches & trigger Teams alerts
       checkAndDispatchQuotaAlerts(data).then((triggered) => {

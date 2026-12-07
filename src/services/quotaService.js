@@ -152,15 +152,15 @@ export function resetEmployeeQuota(employeeName, employeeEmail = '') {
       success: true,
     });
 
-    fetch('/api/quota.php?action=reset-user', {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('quota_reset_updated', { detail: { employeeName: cleanName, employeeEmail: cleanEmail, nowIso } }));
+    }
+
+    return fetch('/api/quota.php?action=reset-user', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ employeeName: cleanName, employeeEmail: cleanEmail }),
     }).catch(() => {});
-
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('quota_reset_updated', { detail: { employeeName: cleanName, employeeEmail: cleanEmail, nowIso } }));
-    }
   } catch (e) {
     console.error('Failed to reset quota for employee:', e);
   }
@@ -570,7 +570,9 @@ export async function syncQuotaConfigFromServer() {
       const data = await res.json();
       if (data && data.config) {
         const serverConfig = data.config;
+        const existingConfig = getQuotaConfig();
         localStorage.setItem(QUOTA_CONFIG_KEY, JSON.stringify({
+          ...existingConfig,
           dailyMessageLimit: Number(serverConfig.dailyMessageLimit) || 5,
           dailyTokenLimit: Number(serverConfig.dailyTokenLimit) || 25000,
           alertIntervalHours: Number(serverConfig.alertIntervalHours) || 6,
@@ -578,7 +580,20 @@ export async function syncQuotaConfigFromServer() {
         }));
 
         if (serverConfig.resets && typeof serverConfig.resets === 'object') {
-          localStorage.setItem(QUOTA_RESETS_KEY, JSON.stringify(serverConfig.resets));
+          const localResets = getEmployeeQuotaResets();
+          const mergedResets = { ...localResets };
+          for (const [k, sObj] of Object.entries(serverConfig.resets)) {
+            const sTime = sObj?.resetTimestamp || sObj?.timestamp || (sObj?.resetAt ? new Date(sObj.resetAt).getTime() : 0);
+            const lObj = mergedResets[k];
+            const lTime = lObj?.resetTimestamp || lObj?.timestamp || (lObj?.resetAt ? new Date(lObj.resetAt).getTime() : 0);
+            if (!lObj || sTime >= lTime) {
+              mergedResets[k] = {
+                ...sObj,
+                resetTimestamp: sTime,
+              };
+            }
+          }
+          localStorage.setItem(QUOTA_RESETS_KEY, JSON.stringify(mergedResets));
         }
         if (serverConfig.globalResetAt) {
           localStorage.setItem('tgh_global_quota_reset_at', serverConfig.globalResetAt);

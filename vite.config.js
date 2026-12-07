@@ -1037,15 +1037,25 @@ function devApiPlugin() {
                 let todayQueries = 0;
                 let todayTokens = 0;
 
-                // Find user-specific reset timestamp if any (strict match on email or exact full name)
+                // Find user-specific reset timestamp if any (email match, exact name, or >=2 word overlap)
                 let empResetTime = 0;
+                const targetWords = targetName ? targetName.split(/\s+/).filter(w => w.length >= 3) : [];
                 for (const [key, resetObj] of Object.entries(devQuotaConfig.resets || {})) {
                   const k = key.toLowerCase();
                   const rEmail = String(resetObj?.employeeEmail || resetObj?.email || '').trim().toLowerCase();
-                  const rName = String(resetObj?.employeeName || k).trim().toLowerCase();
+                  const rName = String(resetObj?.employeeName || (k.includes('@') ? '' : k)).trim().toLowerCase();
                   const isEmailMatch = Boolean(targetEmail && ((rEmail && rEmail === targetEmail) || k === targetEmail));
-                  const isNameMatch = Boolean(targetName && !rEmail && rName === targetName);
-                  if (isEmailMatch || isNameMatch) {
+                  const isExactNameMatch = Boolean(targetName && rName && rName === targetName);
+
+                  let isMultiWordNameMatch = false;
+                  if (!isEmailMatch && !isExactNameMatch && targetWords.length >= 2 && rName) {
+                    const rWords = rName.split(/\s+/).filter(w => w.length >= 3);
+                    if (targetWords.filter(w => rWords.includes(w)).length >= 2) {
+                      isMultiWordNameMatch = true;
+                    }
+                  }
+
+                  if (isEmailMatch || ((!targetEmail || !rEmail || rEmail === targetEmail) && (isExactNameMatch || isMultiWordNameMatch))) {
                     const t = resetObj.timestamp || (resetObj.resetAt ? new Date(resetObj.resetAt).getTime() : 0);
                     if (t > empResetTime) empResetTime = t;
                   }

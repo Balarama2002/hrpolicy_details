@@ -447,7 +447,7 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
     const empEmail = typeof emp === 'string' ? '' : (emp?.email || '');
     if (!empName) return;
 
-    resetEmployeeQuota(empName, empEmail);
+    await resetEmployeeQuota(empName, empEmail);
     setQuotaVersion(v => v + 1);
     setAlertHistory(getAlertHistory());
 
