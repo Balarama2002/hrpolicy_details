@@ -13,6 +13,7 @@ import {
   saveQuotaConfig, 
   evaluateTodayQuotaUsage, 
   dispatchTeamsQuotaAlert, 
+  dispatchTeamsQuotaResetNotification,
   getAlertHistory,
   resetEmployeeQuota,
   resetAllEmployeeQuotas,
@@ -441,11 +442,32 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
     }
   };
 
-  const handleResetUserQuota = (empName) => {
-    resetEmployeeQuota(empName);
+  const handleResetUserQuota = async (emp) => {
+    const empName = typeof emp === 'string' ? emp : emp?.name;
+    const empEmail = typeof emp === 'string' ? '' : (emp?.email || '');
+    if (!empName) return;
+
+    resetEmployeeQuota(empName, empEmail);
     setQuotaVersion(v => v + 1);
-    setSuccessMessage(`✓ Quota consumption for ${empName} has been reset to 0 for today.`);
     setAlertHistory(getAlertHistory());
+
+    try {
+      await dispatchTeamsQuotaResetNotification({
+        employeeName: empName,
+        employeeEmail: empEmail,
+        department: emp?.department || 'Engineering & IT',
+        queryLimit: quotaConfig.dailyMessageLimit,
+        tokenLimit: quotaConfig.dailyTokenLimit,
+        resetBy: currentUser?.full_name || currentUser?.email || 'Admin',
+        dateStr: emp?.dateStr || new Date().toISOString().slice(0, 10),
+      }, quotaConfig.teamsWebhookUrl);
+
+      setSuccessMessage(`✓ Quota for ${empName} reset to 0 and Teams notification sent to ${empEmail || empName}.`);
+    } catch (err) {
+      setSuccessMessage(`✓ Quota for ${empName} reset to 0 (Teams notification failed: ${err.message}).`);
+    } finally {
+      setAlertHistory(getAlertHistory());
+    }
   };
 
   const handleResetAllQuotas = () => {
@@ -1586,7 +1608,7 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
                               <div className="flex items-center justify-end gap-2">
                                 <button
                                   type="button"
-                                  onClick={() => handleResetUserQuota(emp.name)}
+                                  onClick={() => handleResetUserQuota(emp)}
                                   className="px-2.5 py-1 rounded-lg text-xs font-medium text-slate-600 hover:text-amber-600 dark:text-slate-400 dark:hover:text-amber-400 hover:bg-amber-500/10 transition-colors inline-flex items-center gap-1 cursor-pointer"
                                   title={`Reset usage for ${emp.name} to 0`}
                                 >

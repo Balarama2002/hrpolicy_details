@@ -976,14 +976,20 @@ function devApiPlugin() {
 
               if (reqAction === 'reset-user') {
                 const emp = (body.employeeName || urlObj.searchParams.get('user') || '').trim();
-                if (emp) {
-                  devQuotaConfig.resets[emp.toLowerCase()] = {
+                const empEmail = (body.employeeEmail || urlObj.searchParams.get('email') || '').trim().toLowerCase();
+                const resetKey = empEmail || emp.toLowerCase();
+                if (resetKey) {
+                  if (empEmail && emp && devQuotaConfig.resets[emp.toLowerCase()]) {
+                    delete devQuotaConfig.resets[emp.toLowerCase()];
+                  }
+                  devQuotaConfig.resets[resetKey] = {
                     employeeName: emp,
+                    employeeEmail: empEmail,
                     resetAt: new Date().toISOString(),
                     timestamp: Date.now(),
                   };
                 }
-                res.end(JSON.stringify({ success: true, message: `Quota for ${emp} reset to 0` }));
+                res.end(JSON.stringify({ success: true, message: `Quota for ${emp || empEmail} reset to 0` }));
                 return;
               }
 
@@ -1031,11 +1037,15 @@ function devApiPlugin() {
                 let todayQueries = 0;
                 let todayTokens = 0;
 
-                // Find user-specific reset timestamp if any
+                // Find user-specific reset timestamp if any (strict match on email or exact full name)
                 let empResetTime = 0;
                 for (const [key, resetObj] of Object.entries(devQuotaConfig.resets || {})) {
                   const k = key.toLowerCase();
-                  if (k === targetName || (targetName && (k.includes(targetName) || targetName.includes(k))) || (targetEmail && k === targetEmail)) {
+                  const rEmail = String(resetObj?.employeeEmail || resetObj?.email || '').trim().toLowerCase();
+                  const rName = String(resetObj?.employeeName || k).trim().toLowerCase();
+                  const isEmailMatch = Boolean(targetEmail && ((rEmail && rEmail === targetEmail) || k === targetEmail));
+                  const isNameMatch = Boolean(targetName && !rEmail && rName === targetName);
+                  if (isEmailMatch || isNameMatch) {
                     const t = resetObj.timestamp || (resetObj.resetAt ? new Date(resetObj.resetAt).getTime() : 0);
                     if (t > empResetTime) empResetTime = t;
                   }

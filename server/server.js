@@ -1032,15 +1032,21 @@ const quotaHandler = async (req, res) => {
 
     if (action === 'reset-user') {
       const empName = (req.body?.employeeName || req.query.user || '').trim();
-      if (empName) {
-        resets[empName.toLowerCase()] = {
+      const empEmail = (req.body?.employeeEmail || req.query.email || '').trim().toLowerCase();
+      const resetKey = empEmail || empName.toLowerCase();
+      if (resetKey) {
+        if (empEmail && empName && resets[empName.toLowerCase()]) {
+          delete resets[empName.toLowerCase()];
+        }
+        resets[resetKey] = {
           employeeName: empName,
+          employeeEmail: empEmail,
           resetAt: new Date().toISOString(),
           timestamp: Date.now(),
         };
         await pool.query('UPDATE quota_settings SET resets_json = ? WHERE id = 1', [JSON.stringify(resets)]);
       }
-      return res.json({ success: true, message: `Quota for ${empName} reset to 0 in database` });
+      return res.json({ success: true, message: `Quota for ${empName || empEmail} reset to 0 in database` });
     }
 
     if (action === 'reset-all') {
@@ -1093,12 +1099,15 @@ const quotaHandler = async (req, res) => {
         return false;
       };
 
-      // Find user-specific reset timestamp if any
+      // Find user-specific reset timestamp if any (strict match on email or exact full name)
       let empResetTime = 0;
       for (const [key, resetObj] of Object.entries(resets || {})) {
         const k = key.toLowerCase();
-        const isMatch = checkFuzzyMatch(targetName, k) || (targetEmail && (k === targetEmail || k.includes(targetEmail)));
-        if (isMatch) {
+        const rEmail = String(resetObj?.employeeEmail || resetObj?.email || '').trim().toLowerCase();
+        const rName = String(resetObj?.employeeName || k).trim().toLowerCase();
+        const isEmailMatch = Boolean(targetEmail && ((rEmail && rEmail === targetEmail) || k === targetEmail));
+        const isNameMatch = Boolean(targetName && !rEmail && rName === targetName);
+        if (isEmailMatch || isNameMatch) {
           const t = resetObj.timestamp || (resetObj.resetAt ? new Date(resetObj.resetAt).getTime() : 0);
           if (t > empResetTime) empResetTime = t;
         }
