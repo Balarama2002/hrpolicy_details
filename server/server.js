@@ -193,14 +193,14 @@ if (!IS_PRODUCTION) {
   allowedOrigins.add('http://127.0.0.1:3000');
 }
 
-app.use(cors({
-  origin(origin, callback) {
-    if (!origin || allowedOrigins.has(origin)) {
-      return callback(null, true);
-    }
-    return callback(new Error(`Origin ${origin} not allowed by CORS`));
-  },
-  credentials: true,
+app.use(cors((req, callback) => {
+  const origin = req.headers.origin;
+  const host = req.headers.host;
+  const isSameHost = origin && host && (origin === `https://${host}` || origin === `http://${host}`);
+  if (!origin || isSameHost || allowedOrigins.has(origin)) {
+    return callback(null, { origin: true, credentials: true });
+  }
+  return callback(new Error(`Origin ${origin} not allowed by CORS`));
 }));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
