@@ -37,8 +37,17 @@ async function requestApi(action, options = {}) {
   const url = getApiEndpoint(action);
   let response;
 
+  const headers = new Headers(options.headers || {});
   try {
-    response = await fetch(url, options);
+    const rawSession = localStorage.getItem(SESSION_STORAGE_KEY);
+    const parsedSession = rawSession ? JSON.parse(rawSession) : null;
+    if (parsedSession?.token && !headers.has('Authorization')) {
+      headers.set('Authorization', `Bearer ${parsedSession.token}`);
+    }
+  } catch {}
+
+  try {
+    response = await fetch(url, { ...options, headers });
   } catch (networkErr) {
     throw new Error(
       `Network Error: Cannot connect to backend API at "${url}". Ensure your Hostinger server or local dev server is running.`
@@ -182,6 +191,21 @@ export const hostingerAuthService = {
     });
 
     this.setSession(data.user, data.token);
+    return data;
+  },
+
+  /**
+   * Verifies the cached session token with the backend and refreshes authoritative user role/profile.
+   */
+  async verifySession() {
+    const data = await requestApi('verify-session', {
+      method: 'GET',
+      headers: { 'Content-Type': 'application/json' },
+    });
+    if (data?.user) {
+      const cached = this.getSession();
+      this.setSession(data.user, cached?.token || '');
+    }
     return data;
   },
 

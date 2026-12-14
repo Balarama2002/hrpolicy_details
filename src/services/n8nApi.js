@@ -176,18 +176,33 @@ export function normalizeRow(row) {
   };
 }
 
-// Helper to route through Vite reverse proxy during local dev and direct URL in production
+// Helper to route through Vite reverse proxy during local dev and server /api/proxy in production
 export function getProxiedUrl(targetUrl) {
   if (!targetUrl) return '';
   const cleanTarget = targetUrl.replace(/\/+$/, '');
   
-  if (typeof window !== 'undefined' && import.meta.env.DEV) {
-    if (cleanTarget.startsWith('https://n8n.srv1901759.hstgr.cloud')) {
+  if (typeof window !== 'undefined') {
+    if (import.meta.env.DEV && cleanTarget.startsWith('https://n8n.srv1901759.hstgr.cloud')) {
       return cleanTarget.replace('https://n8n.srv1901759.hstgr.cloud', '/n8n-proxy');
     }
     return `/api/proxy?url=${encodeURIComponent(cleanTarget)}`;
   }
   return cleanTarget;
+}
+
+// Optional client-side Basic Auth header (when configured in SettingsModal);
+// otherwise server/Vite proxy injects N8N_WEBHOOK_BASIC_USER / N8N_WEBHOOK_BASIC_PASS from env.
+export function getWebhookAuthHeaders(config = getStoredConfig()) {
+  const user = String(config?.webhookBasicUser || '').trim();
+  const pass = String(config?.webhookBasicPass || '');
+  if (!user && !pass) return {};
+  try {
+    return {
+      Authorization: `Basic ${btoa(`${user}:${pass}`)}`,
+    };
+  } catch {
+    return {};
+  }
 }
 
 // Test n8n REST API Connection
@@ -253,6 +268,7 @@ export async function fetchAuditLogs(config = getStoredConfig()) {
         'Accept': 'application/json',
         'Cache-Control': 'no-cache, no-store, must-revalidate',
         'Pragma': 'no-cache',
+        ...getWebhookAuthHeaders(config),
       },
     });
 

@@ -47,19 +47,30 @@ export function AuthProvider({ children }) {
     const initAuth = async () => {
       setIsLoading(true);
 
-      // 1. Check cached session
+      // 1. Check & server-verify cached session (prevents client-side localStorage role tampering)
       const cached = hostingerAuthService.getSession();
-      if (cached && cached.user) {
-        const u = cached.user;
-        setUser({
-          ...u,
-          role: u.role || 'technical',
-          user_metadata: {
-            full_name: u.full_name || u.name || '',
-            department: u.department || 'Engineering & IT',
-          },
-        });
-        setSession(cached);
+      if (cached && cached.user && cached.token) {
+        try {
+          const verified = await hostingerAuthService.verifySession();
+          const u = verified?.user || cached.user;
+          const formatted = {
+            ...u,
+            role: u.role || 'technical',
+            user_metadata: {
+              full_name: u.full_name || u.name || '',
+              department: u.department || 'Engineering & IT',
+            },
+          };
+          setUser(formatted);
+          setSession({ user: formatted, token: cached.token });
+        } catch (err) {
+          // Invalid/expired/forged token -> force clean re-authentication
+          hostingerAuthService.clearSession();
+          setUser(null);
+          setSession(null);
+        }
+      } else if (cached && !cached.token) {
+        hostingerAuthService.clearSession();
       }
 
       // 2. Test database status

@@ -130,6 +130,36 @@ export default function SettingsModal({ config, onSaveConfig, onClose }) {
             </p>
           </div>
 
+          {/* Webhook Basic Auth (HR Agent Basic Cred) */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+            <div>
+              <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1 flex items-center gap-1">
+                <Shield className="w-3 h-3 text-emerald-500" />
+                <span>Webhook Basic User</span>
+              </label>
+              <input
+                type="text"
+                value={formData.webhookBasicUser || ''}
+                onChange={(e) => setFormData({ ...formData, webhookBasicUser: e.target.value })}
+                placeholder="Optional if set in .env"
+                className="w-full px-3 py-1.5 bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-lg text-xs font-mono text-slate-800 dark:text-slate-300"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1 flex items-center gap-1">
+                <Key className="w-3 h-3 text-emerald-500" />
+                <span>Webhook Basic Password</span>
+              </label>
+              <input
+                type="password"
+                value={formData.webhookBasicPass || ''}
+                onChange={(e) => setFormData({ ...formData, webhookBasicPass: e.target.value })}
+                placeholder="HR Agent Basic Cred"
+                className="w-full px-3 py-1.5 bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-lg text-xs font-mono text-slate-800 dark:text-slate-300"
+              />
+            </div>
+          </div>
+
           {/* Target IDs */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
             <div>

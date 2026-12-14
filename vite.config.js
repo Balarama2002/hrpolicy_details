@@ -2,11 +2,70 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import nodemailer from 'nodemailer';
 import dotenv from 'dotenv';
+import crypto from 'crypto';
 
 dotenv.config();
 
 // Custom dev middleware: proxies n8n requests and provides local dev mock for Hostinger API
 function devApiPlugin() {
+  const DEV_SESSION_SECRET = process.env.AUTH_SECRET || process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+  const DEV_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+
+  function signDevToken(user) {
+    const payloadObj = {
+      id: String(user.id),
+      email: String(user.email || '').toLowerCase(),
+      role: user.role === 'admin' ? 'admin' : 'technical',
+      iat: Date.now(),
+      exp: Date.now() + DEV_SESSION_TTL_MS,
+    };
+    const payloadB64 = Buffer.from(JSON.stringify(payloadObj)).toString('base64url');
+    const sig = crypto.createHmac('sha256', DEV_SESSION_SECRET).update(payloadB64).digest('base64url');
+    return `${payloadB64}.${sig}`;
+  }
+
+  function verifyDevToken(req) {
+    const authHeader = String(req.headers?.authorization || '');
+    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const token = bearer || String(req.headers?.['x-auth-token'] || '');
+    if (!token || !token.includes('.')) return null;
+
+    const [payloadB64, sig] = token.split('.');
+    if (!payloadB64 || !sig) return null;
+
+    const expectedSig = crypto.createHmac('sha256', DEV_SESSION_SECRET).update(payloadB64).digest('base64url');
+    const sigBuf = Buffer.from(sig);
+    const expBuf = Buffer.from(expectedSig);
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+      return null;
+    }
+
+    try {
+      const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+      if (!parsed || !parsed.email || (parsed.exp && Date.now() > parsed.exp)) {
+        return null;
+      }
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  function requireDevAdmin(req, res) {
+    const session = verifyDevToken(req);
+    if (!session) {
+      res.statusCode = 401;
+      res.end(JSON.stringify({ success: false, error: 'Authentication required. Please sign in.' }));
+      return null;
+    }
+    const user = devUsers.get(session.email);
+    if (!user || user.role !== 'admin') {
+      res.statusCode = 403;
+      res.end(JSON.stringify({ success: false, error: 'Forbidden: Administrator privileges required.' }));
+      return null;
+    }
+    return user;
+  }
   const devUsers = new Map([
     ['admin@techygeekhub.com', {
       id: '1',
@@ -340,9 +399,54 @@ function devApiPlugin() {
                     role: user.role || 'technical',
                     last_login: user.last_login,
                   },
-                  token: 'dev_token_' + Date.now(),
+                  token: signDevToken(user),
                 }));
                 return;
+              }
+
+              // -------------------------------------------------------------
+              // 2B. VERIFY ACTIVE SESSION TOKEN
+              // -------------------------------------------------------------
+              if (reqAction === 'verify-session') {
+                const session = verifyDevToken(req);
+                if (!session) {
+                  res.statusCode = 401;
+                  res.end(JSON.stringify({ success: false, error: 'Session expired or invalid.' }));
+                  return;
+                }
+                const user = devUsers.get(session.email);
+                if (!user) {
+                  res.statusCode = 401;
+                  res.end(JSON.stringify({ success: false, error: 'Account no longer exists.' }));
+                  return;
+                }
+                res.end(JSON.stringify({
+                  success: true,
+                  user: {
+                    id: user.id,
+                    email: user.email,
+                    full_name: user.full_name,
+                    department: user.department,
+                    role: user.role || 'technical',
+                    last_login: user.last_login,
+                  },
+                }));
+                return;
+              }
+
+              // Enforce Admin RBAC on all Admin Portal actions
+              const DEV_ADMIN_ACTIONS = new Set([
+                'list-users',
+                'add-user',
+                'bulk-add-users',
+                'update-user-role',
+                'update-user',
+                'delete-user',
+                'delete-all-users',
+                'sync-users',
+              ]);
+              if (DEV_ADMIN_ACTIONS.has(reqAction)) {
+                if (!requireDevAdmin(req, res)) return;
               }
 
               // -------------------------------------------------------------
@@ -965,6 +1069,10 @@ function devApiPlugin() {
                 return;
               }
 
+              if (reqAction === 'set-config' || reqAction === 'reset-user' || reqAction === 'reset-all') {
+                if (!requireDevAdmin(req, res)) return;
+              }
+
               if (reqAction === 'set-config') {
                 if (body.dailyMessageLimit !== undefined) devQuotaConfig.dailyMessageLimit = Number(body.dailyMessageLimit);
                 if (body.dailyTokenLimit !== undefined) devQuotaConfig.dailyTokenLimit = Number(body.dailyTokenLimit);
@@ -1162,15 +1270,36 @@ function devApiPlugin() {
           delete headers.host;
           delete headers.origin;
           delete headers.referer;
+          delete headers['content-length'];
 
-          // Perform server-side fetch without any CORS restrictions
-          const upstreamRes = await fetch(targetUrl, {
+          const webhookUser = process.env.N8N_WEBHOOK_BASIC_USER;
+          const webhookPass = process.env.N8N_WEBHOOK_BASIC_PASS;
+          const webhookCombined = process.env.N8N_WEBHOOK_BASIC_AUTH || '';
+          const serverBasicAuth = (webhookUser !== undefined && webhookPass !== undefined && (webhookUser !== '' || webhookPass !== ''))
+            ? `Basic ${Buffer.from(`${webhookUser}:${webhookPass}`).toString('base64')}`
+            : (webhookCombined
+                ? (webhookCombined.startsWith('Basic ') ? webhookCombined : `Basic ${Buffer.from(webhookCombined).toString('base64')}`)
+                : '');
+          if (serverBasicAuth && !headers.authorization && String(targetUrl).includes('/webhook/')) {
+            headers.authorization = serverBasicAuth;
+          }
+
+          const fetchOptions = {
             method: req.method,
             headers: {
               ...headers,
               'User-Agent': 'HR-Agent-UI-Proxy/1.0',
             },
-          });
+          };
+
+          if (req.method !== 'GET' && req.method !== 'HEAD') {
+            const chunks = [];
+            for await (const chunk of req) chunks.push(chunk);
+            if (chunks.length > 0) fetchOptions.body = Buffer.concat(chunks);
+          }
+
+          // Perform server-side fetch without any CORS restrictions
+          const upstreamRes = await fetch(targetUrl, fetchOptions);
 
           // Set CORS headers so the local browser client is 100% satisfied
           res.statusCode = upstreamRes.status;
@@ -1209,6 +1338,21 @@ export default defineConfig({
         changeOrigin: true,
         secure: false,
         rewrite: (path) => path.replace(/^\/n8n-proxy/, ''),
+        configure: (proxy) => {
+          proxy.on('proxyReq', (proxyReq, req) => {
+            const user = process.env.N8N_WEBHOOK_BASIC_USER;
+            const pass = process.env.N8N_WEBHOOK_BASIC_PASS;
+            const combined = process.env.N8N_WEBHOOK_BASIC_AUTH || '';
+            const basicAuth = (user !== undefined && pass !== undefined && (user !== '' || pass !== ''))
+              ? `Basic ${Buffer.from(`${user}:${pass}`).toString('base64')}`
+              : (combined
+                  ? (combined.startsWith('Basic ') ? combined : `Basic ${Buffer.from(combined).toString('base64')}`)
+                  : '');
+            if (basicAuth && !req.headers.authorization && String(req.url || '').includes('/webhook/')) {
+              proxyReq.setHeader('Authorization', basicAuth);
+            }
+          });
+        },
       },
     },
   },

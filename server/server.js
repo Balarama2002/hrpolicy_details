@@ -4,6 +4,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import mysql from 'mysql2/promise';
 import bcrypt from 'bcryptjs';
+import crypto from 'crypto';
 import dotenv from 'dotenv';
 import nodemailer from 'nodemailer';
 
@@ -16,7 +17,77 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 const COMPANY_DOMAIN = process.env.COMPANY_DOMAIN || '@techygeekhub.com';
 const N8N_EMAIL_SERVICE_URL = process.env.N8N_EMAIL_SERVICE_WEBHOOK_URL || 'https://n8n.srv1901759.hstgr.cloud/webhook/email-service';
+const IS_PRODUCTION = process.env.NODE_ENV === 'production';
+const SESSION_SECRET = process.env.AUTH_SECRET || process.env.SESSION_SECRET || (
+  IS_PRODUCTION
+    ? (() => { throw new Error('AUTH_SECRET or SESSION_SECRET environment variable is required in production'); })()
+    : (() => {
+        console.warn('[Security Warning] AUTH_SECRET/SESSION_SECRET not set; using ephemeral dev secret.');
+        return crypto.randomBytes(32).toString('hex');
+      })()
+);
+const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 const userCreatedWebhookCooldown = new Map();
+
+function signSessionToken(user) {
+  const payloadObj = {
+    id: String(user.id),
+    email: String(user.email || '').toLowerCase(),
+    role: user.role === 'admin' ? 'admin' : 'technical',
+    iat: Date.now(),
+    exp: Date.now() + SESSION_TTL_MS,
+  };
+  const payloadB64 = Buffer.from(JSON.stringify(payloadObj)).toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payloadB64).digest('base64url');
+  return `${payloadB64}.${sig}`;
+}
+
+function verifySessionToken(req) {
+  const authHeader = String(req.headers?.authorization || '');
+  const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const token = bearer || String(req.headers?.['x-auth-token'] || '');
+  if (!token || !token.includes('.')) return null;
+
+  const [payloadB64, sig] = token.split('.');
+  if (!payloadB64 || !sig) return null;
+
+  const expectedSig = crypto.createHmac('sha256', SESSION_SECRET).update(payloadB64).digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+    if (!parsed || !parsed.email || (parsed.exp && Date.now() > parsed.exp)) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+async function requireAdmin(req, res) {
+  const session = verifySessionToken(req);
+  if (!session) {
+    res.status(401).json({ success: false, error: 'Authentication required. Please sign in.' });
+    return null;
+  }
+  try {
+    const [rows] = await pool.query('SELECT id, email, full_name, department, role FROM user_information WHERE email = ? LIMIT 1', [session.email]);
+    const dbUser = rows[0];
+    if (!dbUser || dbUser.role !== 'admin') {
+      res.status(403).json({ success: false, error: 'Forbidden: Administrator privileges required.' });
+      return null;
+    }
+    return dbUser;
+  } catch (err) {
+    res.status(500).json({ success: false, error: 'Failed to verify administrator session.' });
+    return null;
+  }
+}
 
 /**
  * Dispatches user lifecycle & email events to the unified n8n email-service webhook.
@@ -104,17 +175,45 @@ async function sendTemporaryPasswordEmail(toEmail, tempPassword) {
   }
 }
 
-// Middleware
-app.use(cors());
+// Middleware — restrict CORS to configured production origins (or localhost in dev)
+const allowedOrigins = new Set(
+  String(process.env.CORS_ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+);
+if (process.env.DOMAIN_NAME) {
+  allowedOrigins.add(`https://${process.env.DOMAIN_NAME.trim()}`);
+  allowedOrigins.add(`http://${process.env.DOMAIN_NAME.trim()}`);
+}
+if (!IS_PRODUCTION) {
+  allowedOrigins.add('http://localhost:5173');
+  allowedOrigins.add('http://127.0.0.1:5173');
+  allowedOrigins.add('http://localhost:3000');
+  allowedOrigins.add('http://127.0.0.1:3000');
+}
+
+app.use(cors({
+  origin(origin, callback) {
+    if (!origin || allowedOrigins.has(origin)) {
+      return callback(null, true);
+    }
+    return callback(new Error(`Origin ${origin} not allowed by CORS`));
+  },
+  credentials: true,
+}));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
 // MySQL Configuration
+if (IS_PRODUCTION && !process.env.DB_PASSWORD) {
+  throw new Error('DB_PASSWORD environment variable is required in production');
+}
 const dbConfig = {
   host: process.env.DB_HOST || 'localhost',
   port: parseInt(process.env.DB_PORT || '3306', 10),
   user: process.env.DB_USER || 'tgh_user',
-  password: process.env.DB_PASSWORD || 'TghUserPass2026!',
+  password: process.env.DB_PASSWORD || '',
   database: process.env.DB_NAME || 'hr_analytics',
   waitForConnections: true,
   connectionLimit: 10,
@@ -389,7 +488,7 @@ const authHandler = async (req, res) => {
       // Valid OTP: Clear OTP and update last_login
       await pool.query('UPDATE user_information SET otp_code = NULL, otp_expires_at = NULL, last_login = NOW() WHERE id = ?', [user.id]);
 
-      const token = `vps_token_${user.id}_${Date.now()}`;
+      const token = signSessionToken(user);
 
       return res.json({
         success: true,
@@ -408,6 +507,55 @@ const authHandler = async (req, res) => {
       console.error('[Auth Error Verify OTP]', err);
       return res.status(500).json({ success: false, error: 'Verification failed: ' + err.message });
     }
+  }
+
+  // -------------------------------------------------------------
+  // 2B. VERIFY ACTIVE SESSION TOKEN
+  // -------------------------------------------------------------
+  if (action === 'verify-session') {
+    const session = verifySessionToken(req);
+    if (!session) {
+      return res.status(401).json({ success: false, error: 'Session expired or invalid.' });
+    }
+    try {
+      const [rows] = await pool.query(
+        'SELECT id, email, full_name, department, role, last_login FROM user_information WHERE email = ? LIMIT 1',
+        [session.email]
+      );
+      if (rows.length === 0) {
+        return res.status(401).json({ success: false, error: 'Account no longer exists.' });
+      }
+      const dbUser = rows[0];
+      return res.json({
+        success: true,
+        user: {
+          id: String(dbUser.id),
+          email: dbUser.email,
+          full_name: dbUser.full_name,
+          department: dbUser.department,
+          role: dbUser.role || 'technical',
+          last_login: dbUser.last_login,
+        },
+      });
+    } catch (err) {
+      return res.status(500).json({ success: false, error: err.message });
+    }
+  }
+
+  // Enforce Admin RBAC for all Admin Portal user-management actions
+  const ADMIN_AUTH_ACTIONS = new Set([
+    'list-users',
+    'add-user',
+    'bulk-add-users',
+    'update-user-role',
+    'update-user',
+    'delete-user',
+    'delete-all-users',
+    'sync-users',
+  ]);
+  if (ADMIN_AUTH_ACTIONS.has(action)) {
+    const adminUser = await requireAdmin(req, res);
+    if (!adminUser) return;
   }
 
   // -------------------------------------------------------------
@@ -442,7 +590,7 @@ const authHandler = async (req, res) => {
         return res.status(409).json({ success: false, error: `User with email ${email} already exists.` });
       }
 
-      const defaultHash = await bcrypt.hash('TechyGeekHub2026!', 10);
+      const defaultHash = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 10);
       const [result] = await pool.query(
         'INSERT INTO user_information (email, full_name, department, role, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, NOW(), NOW())',
         [email, fullName, department, role, defaultHash]
@@ -507,7 +655,7 @@ const authHandler = async (req, res) => {
       const added = [];
       const skipped = [];
       const failed = [];
-      const defaultHash = await bcrypt.hash('TechyGeekHub2026!', 10);
+      const defaultHash = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 10);
 
       for (let i = 0; i < rawUsers.length; i += 1) {
         const entry = rawUsers[i] || {};
@@ -847,7 +995,7 @@ const authHandler = async (req, res) => {
     }
 
     try {
-      const [rows] = await pool.query('SELECT id, email, full_name, department, password_hash, must_reset_password FROM user_information WHERE email = ? LIMIT 1', [email]);
+      const [rows] = await pool.query('SELECT id, email, full_name, department, role, password_hash, must_reset_password FROM user_information WHERE email = ? LIMIT 1', [email]);
       if (rows.length === 0) {
         return res.status(401).json({ success: false, error: 'Invalid email or password. Please verify your credentials or sign up.' });
       }
@@ -861,7 +1009,7 @@ const authHandler = async (req, res) => {
       // Update last_login
       await pool.query('UPDATE user_information SET last_login = NOW() WHERE id = ?', [user.id]);
 
-      const token = `vps_token_${user.id}_${Date.now()}`;
+      const token = signSessionToken(user);
 
       return res.json({
         success: true,
@@ -871,6 +1019,7 @@ const authHandler = async (req, res) => {
           email: user.email,
           full_name: user.full_name,
           department: user.department,
+          role: user.role || 'technical',
           last_login: new Date().toISOString(),
           must_reset_password: Boolean(user.must_reset_password),
         },
@@ -1026,6 +1175,11 @@ const quotaHandler = async (req, res) => {
           globalResetAt: settings.global_reset_at,
         },
       });
+    }
+
+    if (action === 'set-config' || action === 'reset-user' || action === 'reset-all') {
+      const adminUser = await requireAdmin(req, res);
+      if (!adminUser) return;
     }
 
     if (action === 'set-config') {
@@ -1216,6 +1370,21 @@ app.all('/api/quota.php', quotaHandler);
 // -----------------------------------------------------------------------------
 // N8N CORS PROXY (Enables seamless queries to n8n webhook without browser CORS)
 // -----------------------------------------------------------------------------
+function getN8nWebhookBasicAuthHeader() {
+  const user = process.env.N8N_WEBHOOK_BASIC_USER;
+  const pass = process.env.N8N_WEBHOOK_BASIC_PASS;
+  if (user !== undefined && pass !== undefined && (user !== '' || pass !== '')) {
+    return `Basic ${Buffer.from(`${user}:${pass}`).toString('base64')}`;
+  }
+  const combined = process.env.N8N_WEBHOOK_BASIC_AUTH || '';
+  if (combined) {
+    return combined.startsWith('Basic ')
+      ? combined
+      : `Basic ${Buffer.from(combined).toString('base64')}`;
+  }
+  return '';
+}
+
 app.use('/api/proxy', async (req, res) => {
   try {
     const targetUrl = req.query.url;
@@ -1227,14 +1396,26 @@ app.use('/api/proxy', async (req, res) => {
     delete headers.host;
     delete headers.origin;
     delete headers.referer;
+    delete headers['content-length'];
 
-    const upstreamRes = await fetch(targetUrl, {
+    const basicAuth = getN8nWebhookBasicAuthHeader();
+    if (basicAuth && !headers.authorization && String(targetUrl).includes('/webhook/')) {
+      headers.authorization = basicAuth;
+    }
+
+    const fetchOptions = {
       method: req.method,
       headers: {
         ...headers,
         'User-Agent': 'TGH-HR-Agent-VPS-Proxy/1.0',
       },
-    });
+    };
+
+    if (req.method !== 'GET' && req.method !== 'HEAD' && req.body !== undefined) {
+      fetchOptions.body = typeof req.body === 'string' ? req.body : JSON.stringify(req.body);
+    }
+
+    const upstreamRes = await fetch(targetUrl, fetchOptions);
 
     res.status(upstreamRes.status);
     const contentType = upstreamRes.headers.get('content-type');

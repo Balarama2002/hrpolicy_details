@@ -61,8 +61,83 @@ function isValidCompanyEmail($email, $domain) {
 /**
  * Generates secure session token
  */
-function generateToken($userId, $email) {
-    return bin2hex(random_bytes(24)) . '.' . base64_encode($userId . ':' . time());
+function getAuthSecret() {
+    $envSecret = getenv('AUTH_SECRET') ?: getenv('SESSION_SECRET');
+    if ($envSecret) return $envSecret;
+    $secretFile = __DIR__ . '/.auth_secret';
+    if (file_exists($secretFile)) {
+        $saved = trim((string)@file_get_contents($secretFile));
+        if ($saved !== '') return $saved;
+    }
+    $generated = bin2hex(random_bytes(32));
+    @file_put_contents($secretFile, $generated);
+    return $generated;
+}
+
+function generateToken($userId, $email, $role = 'technical') {
+    $payload = base64_encode(json_encode([
+        'id'    => (string)$userId,
+        'email' => strtolower(trim((string)$email)),
+        'role'  => $role === 'admin' ? 'admin' : 'technical',
+        'iat'   => time(),
+        'exp'   => time() + 86400,
+    ]));
+    $sig = hash_hmac('sha256', $payload, getAuthSecret());
+    return $payload . '.' . $sig;
+}
+
+function verifyBearerSession($pdo, $knownEmployees) {
+    $authHeader = $_SERVER['HTTP_AUTHORIZATION'] ?? ($_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '');
+    if (stripos($authHeader, 'Bearer ') !== 0) return null;
+    $token = trim(substr($authHeader, 7));
+    $parts = explode('.', $token);
+    if (count($parts) !== 2) return null;
+
+    [$payload, $sig] = $parts;
+    $expected = hash_hmac('sha256', $payload, getAuthSecret());
+    if (!hash_equals($expected, $sig)) return null;
+
+    $data = json_decode((string)base64_decode($payload), true);
+    if (!is_array($data) || empty($data['email']) || (!empty($data['exp']) && time() > (int)$data['exp'])) {
+        return null;
+    }
+
+    $email = strtolower(trim($data['email']));
+    if ($pdo) {
+        try {
+            $stmt = $pdo->prepare('SELECT id, email, full_name, department, role, last_login FROM user_information WHERE email = :email LIMIT 1');
+            $stmt->execute([':email' => $email]);
+            $row = $stmt->fetch();
+            if ($row) return $row;
+        } catch (Exception $e) {}
+    }
+
+    if (isset($knownEmployees[$email])) {
+        return [
+            'id'         => (string)$data['id'],
+            'email'      => $email,
+            'full_name'  => $knownEmployees[$email]['full_name'],
+            'department' => $knownEmployees[$email]['department'],
+            'role'       => $knownEmployees[$email]['role'],
+            'last_login' => date('c'),
+        ];
+    }
+    return null;
+}
+
+function requirePhpAdmin($pdo, $knownEmployees) {
+    $sessionUser = verifyBearerSession($pdo, $knownEmployees);
+    if (!$sessionUser) {
+        http_response_code(401);
+        echo json_encode(['success' => false, 'error' => 'Authentication required. Please sign in.']);
+        exit();
+    }
+    if (($sessionUser['role'] ?? 'technical') !== 'admin') {
+        http_response_code(403);
+        echo json_encode(['success' => false, 'error' => 'Forbidden: Administrator privileges required.']);
+        exit();
+    }
+    return $sessionUser;
 }
 
 /**
@@ -85,7 +160,7 @@ function ensureSchemaAndSeed($pdo, $knownEmployees) {
         // Seed default corporate accounts if empty
         $count = (int)$pdo->query("SELECT COUNT(*) FROM `user_information`")->fetchColumn();
         if ($count === 0) {
-            $defaultHash = password_hash('TechyGeekHub2026!', PASSWORD_BCRYPT);
+            $defaultHash = password_hash(bin2hex(random_bytes(32)), PASSWORD_BCRYPT);
             $stmt = $pdo->prepare("INSERT INTO `user_information` (email, full_name, department, role, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, NOW(), NOW())");
             foreach ($knownEmployees as $e => $u) {
                 try {
@@ -248,7 +323,7 @@ if ($action === 'send-otp') {
         // Auto-insert into DB if DB is active
         if ($pdo) {
             try {
-                $hash = password_hash('TechyGeekHub2026!', PASSWORD_BCRYPT);
+                $hash = password_hash(bin2hex(random_bytes(32)), PASSWORD_BCRYPT);
                 $ins = $pdo->prepare('INSERT INTO user_information (email, full_name, department, role, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, NOW(), NOW())');
                 $ins->execute([$email, $user['full_name'], $user['department'], $user['role'], $hash]);
                 $user['id'] = (string)$pdo->lastInsertId();
@@ -363,7 +438,7 @@ if ($action === 'verify-otp') {
     unset($otps[$email]);
     @file_put_contents($OTP_CACHE_FILE, json_encode($otps));
 
-    $token = generateToken($user['id'], $user['email']);
+    $token = generateToken($user['id'], $user['email'], $user['role'] ?? 'technical');
 
     echo json_encode([
         'success' => true,
@@ -379,6 +454,26 @@ if ($action === 'verify-otp') {
         'token'   => $token,
     ]);
     exit();
+}
+
+// -----------------------------------------------------------------------------
+// ACTION: VERIFY-SESSION
+// -----------------------------------------------------------------------------
+if ($action === 'verify-session') {
+    $sessionUser = verifyBearerSession($pdo, $KNOWN_EMPLOYEES);
+    if (!$sessionUser) {
+        http_response_code(401);
+        echo json_encode(['success' => false, 'error' => 'Session expired or invalid.']);
+        exit();
+    }
+    echo json_encode(['success' => true, 'user' => $sessionUser]);
+    exit();
+}
+
+// Enforce Admin RBAC on all Admin Portal actions
+$ADMIN_ACTIONS = ['list-users', 'add-user', 'bulk-add-users', 'update-user-role', 'update-user', 'delete-user', 'delete-all-users', 'sync-users'];
+if (in_array($action, $ADMIN_ACTIONS, true)) {
+    requirePhpAdmin($pdo, $KNOWN_EMPLOYEES);
 }
 
 // -----------------------------------------------------------------------------
@@ -434,7 +529,7 @@ if ($action === 'add-user') {
 
     if ($pdo) {
         try {
-            $defaultHash = password_hash('TechyGeekHub2026!', PASSWORD_BCRYPT);
+            $defaultHash = password_hash(bin2hex(random_bytes(32)), PASSWORD_BCRYPT);
             $insert = $pdo->prepare('INSERT INTO user_information (email, full_name, department, role, password_hash, created_at, updated_at) VALUES (:email, :name, :dept, :role, :pass, NOW(), NOW())');
             $insert->execute([
                 ':email' => $email,
@@ -515,7 +610,7 @@ if ($action === 'bulk-add-users') {
     $skipped = [];
     $failed = [];
     $seenBatch = [];
-    $defaultHash = password_hash('TechyGeekHub2026!', PASSWORD_BCRYPT);
+    $defaultHash = password_hash(bin2hex(random_bytes(32)), PASSWORD_BCRYPT);
 
     foreach ($rawUsers as $entry) {
         if (!is_array($entry)) continue;

@@ -4,12 +4,24 @@
  * and proactively triggers n8n Webhook alerts for Microsoft Teams.
  */
 
-import { getProxiedUrl } from './n8nApi.js';
+import { getProxiedUrl, getWebhookAuthHeaders } from './n8nApi.js';
 
 const QUOTA_CONFIG_KEY = 'tgh_quota_config';
 const QUOTA_ALERTS_HISTORY_KEY = 'tgh_quota_alerts_history';
 const QUOTA_SENT_CACHE_KEY = 'tgh_quota_sent_cache';
 const QUOTA_RESETS_KEY = 'tgh_quota_resets';
+
+function getQuotaAuthHeaders() {
+  const headers = { 'Content-Type': 'application/json' };
+  try {
+    const raw = localStorage.getItem('tgh_hostinger_user_session');
+    const parsed = raw ? JSON.parse(raw) : null;
+    if (parsed?.token) {
+      headers.Authorization = `Bearer ${parsed.token}`;
+    }
+  } catch {}
+  return headers;
+}
 
 export const DEFAULT_QUOTA_CONFIG = {
   dailyMessageLimit: 5, // Default: 5 questions allowed per employee per day
@@ -42,7 +54,7 @@ export function saveQuotaConfig(config) {
     localStorage.setItem(QUOTA_CONFIG_KEY, JSON.stringify(config));
     fetch('/api/quota.php?action=set-config', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getQuotaAuthHeaders(),
       body: JSON.stringify(config),
     }).catch(() => {});
   } catch (e) {
@@ -158,7 +170,7 @@ export function resetEmployeeQuota(employeeName, employeeEmail = '') {
 
     return fetch('/api/quota.php?action=reset-user', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getQuotaAuthHeaders(),
       body: JSON.stringify({ employeeName: cleanName, employeeEmail: cleanEmail }),
     }).catch(() => {});
   } catch (e) {
@@ -188,7 +200,7 @@ export function resetAllEmployeeQuotas() {
 
     fetch('/api/quota.php?action=reset-all', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getQuotaAuthHeaders(),
       body: JSON.stringify({}),
     }).catch(() => {});
 
@@ -281,6 +293,7 @@ export async function dispatchTeamsQuotaAlert(alertData, webhookUrl = DEFAULT_QU
       headers: {
         'Content-Type': 'application/json',
         'Accept': 'application/json',
+        ...getWebhookAuthHeaders(),
       },
       body: JSON.stringify(payload),
     });
@@ -352,6 +365,7 @@ export async function dispatchTeamsQuotaResetNotification(resetData, webhookUrl 
       headers: {
         'Content-Type': 'application/json',
         'Accept': 'application/json',
+        ...getWebhookAuthHeaders(),
       },
       body: JSON.stringify(payload),
     });
