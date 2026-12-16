@@ -54,10 +54,6 @@ services:
       N8N_WEBHOOK_URL: "https://n8n.srv1901759.hstgr.cloud/webhook/hr-agent-analytics-live"
       N8N_WEBHOOK_BASIC_USER: ${N8N_WEBHOOK_BASIC_USER:-}
       N8N_WEBHOOK_BASIC_PASS: ${N8N_WEBHOOK_BASIC_PASS:-}
-      JIRA_BASE_URL: ${JIRA_BASE_URL:-https://ram25tgh.atlassian.net}
-      JIRA_EMAIL: ${JIRA_EMAIL:-}
-      JIRA_API_TOKEN: ${JIRA_API_TOKEN:-}
-      JIRA_WEBHOOK_SECRET: ${JIRA_WEBHOOK_SECRET:-}
     ports:
       # Map to desired VPS host port (default: 3000)
       - "${APP_PORT:-3000}:3000"

@@ -148,6 +148,18 @@ export function normalizeRow(row) {
 
   const jiraNumber = row.JIRA_NUMBER || null;
   const jiraUrl = getJiraWebUrl(jiraNumber, row.JIRA_URL);
+  const rawComments = row.JIRA_COMMENTS ?? row.jira_comments ?? row.jiraComments ?? null;
+  let jiraComments = [];
+  if (Array.isArray(rawComments)) {
+    jiraComments = rawComments;
+  } else if (typeof rawComments === 'string' && rawComments.trim()) {
+    try {
+      const parsed = JSON.parse(rawComments);
+      jiraComments = Array.isArray(parsed) ? parsed : [{ author: 'HR Team', body: rawComments.trim(), created: null }];
+    } catch {
+      jiraComments = [{ author: 'HR Team', body: rawComments.trim(), created: null }];
+    }
+  }
 
   const employeeName = row.NAME || row.name || row.EmployeeName || row.user_name || 'Anonymous Employee';
   const employeeEmail = row.EMAIL || row.email || row.user_email || null;
@@ -164,6 +176,8 @@ export function normalizeRow(row) {
     jiraNumber: jiraNumber,
     jiraUrl: jiraUrl,
     jiraStatus: row.JIRA_STATUS || row.jira_status || row.jiraStatus || null,
+    jiraComments: jiraComments,
+    lastJiraComment: jiraComments.length > 0 ? jiraComments[jiraComments.length - 1] : null,
     rawQuestion: row.QUESTION || '',
     cleanQuestion: row.cleanQuestion || cleanText(row.QUESTION),
     rawResponse: row.RESPONSE || '',
@@ -250,39 +264,6 @@ export async function testN8nConnection(baseUrl, apiKey) {
     }
   } catch (error) {
     throw error;
-  }
-}
-
-// Fetch live Jira ticket statuses via backend proxy (Admin & HR only)
-export async function fetchJiraTicketStatuses(keys = []) {
-  const cleanKeys = Array.from(new Set((keys || []).map((k) => String(k || '').trim().toUpperCase()).filter(Boolean)));
-  if (cleanKeys.length === 0) return { configured: false, statuses: {} };
-
-  let authHeader = '';
-  try {
-    const raw = localStorage.getItem('tgh_hostinger_user_session');
-    const parsed = raw ? JSON.parse(raw) : null;
-    if (parsed?.token) authHeader = `Bearer ${parsed.token}`;
-  } catch {}
-
-  if (!authHeader) return { configured: false, statuses: {} };
-
-  try {
-    const res = await fetch(`/api/jira/statuses?keys=${encodeURIComponent(cleanKeys.slice(0, 100).join(','))}`, {
-      method: 'GET',
-      headers: {
-        Accept: 'application/json',
-        Authorization: authHeader,
-      },
-    });
-    if (!res.ok) return { configured: false, statuses: {} };
-    const data = await res.json();
-    return {
-      configured: Boolean(data?.configured),
-      statuses: data?.statuses || {},
-    };
-  } catch {
-    return { configured: false, statuses: {} };
   }
 }
 

@@ -1259,24 +1259,7 @@ function devApiPlugin() {
         next();
       });
 
-      // 2. JIRA Live Statuses (Admin & HR Only)
-      server.middlewares.use('/api/jira/statuses', async (req, res) => {
-        res.setHeader('Content-Type', 'application/json');
-        const session = verifyDevToken(req);
-        if (!session) {
-          res.statusCode = 401;
-          res.end(JSON.stringify({ success: false, error: 'Authentication required.' }));
-          return;
-        }
-        if (session.role !== 'admin' && session.role !== 'hr') {
-          res.statusCode = 403;
-          res.end(JSON.stringify({ success: false, error: 'Admin or HR access required.' }));
-          return;
-        }
-        res.end(JSON.stringify({ success: true, configured: false, statuses: {} }));
-      });
-
-      // 3. n8n CORS Proxy
+      // 2. n8n CORS Proxy
       server.middlewares.use('/api/proxy', async (req, res) => {
         try {
           const urlObj = new URL(req.url, 'http://localhost:5173');

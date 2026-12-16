@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Ticket,
   Search,
@@ -12,70 +12,42 @@ import {
   Filter,
   MessageSquare,
 } from 'lucide-react';
-import { fetchJiraTicketStatuses } from '../services/n8nApi';
 
-function getStatusBadgeClasses(category, statusName) {
+function getStatusBadgeClasses(statusName) {
   const lower = String(statusName || '').toLowerCase();
-  if (category === 'done' || lower.includes('done') || lower.includes('resolved') || lower.includes('closed')) {
+  if (lower.includes('done') || lower.includes('resolved') || lower.includes('closed')) {
     return 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/30';
   }
-  if (category === 'indeterminate' || lower.includes('progress') || lower.includes('review')) {
+  if (lower.includes('progress') || lower.includes('review')) {
     return 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/30';
   }
   return 'bg-blue-500/10 text-blue-700 dark:text-blue-400 border-blue-500/30';
 }
 
-export default function JiraTicketsTab({ logs = [], onSelectRow }) {
+export default function JiraTicketsTab({ logs = [], onSelectRow, onRefreshLogs, isRefreshing = false }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
-  const [liveStatuses, setLiveStatuses] = useState({});
-  const [jiraApiConfigured, setJiraApiConfigured] = useState(false);
-  const [isRefreshingStatuses, setIsRefreshingStatuses] = useState(false);
 
   const ticketRows = useMemo(() => {
     return (logs || [])
       .filter((item) => Boolean(item.jiraNumber))
       .map((item) => {
         const key = String(item.jiraNumber).trim().toUpperCase();
-        const live = liveStatuses[key];
-        const statusName = live?.name || item.jiraStatus || 'Created / Open';
-        const statusCategory = live?.category || 'new';
-        const comments = Array.isArray(live?.comments) ? live.comments : [];
-        const lastComment = live?.lastComment || (comments.length > 0 ? comments[comments.length - 1] : null);
+        const statusName = item.jiraStatus || 'Created / Open';
+        const comments = Array.isArray(item.jiraComments) ? item.jiraComments : [];
+        const lastComment = item.lastJiraComment || (comments.length > 0 ? comments[comments.length - 1] : null);
         return {
           ...item,
           jiraKey: key,
           createdBy: item.name || item.user_name || 'Unknown Employee',
           createdByEmail: item.user_email || item.email || '',
           ticketStatus: statusName,
-          ticketCategory: statusCategory,
-          jiraAssignee: live?.assignee || null,
           jiraComments: comments,
           lastJiraComment: lastComment,
         };
       })
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-  }, [logs, liveStatuses]);
-
-  const loadStatuses = async () => {
-    const keys = ticketRows.map((t) => t.jiraKey);
-    if (keys.length === 0) return;
-    setIsRefreshingStatuses(true);
-    try {
-      const res = await fetchJiraTicketStatuses(keys);
-      setJiraApiConfigured(Boolean(res.configured));
-      if (res.statuses && Object.keys(res.statuses).length > 0) {
-        setLiveStatuses(res.statuses);
-      }
-    } finally {
-      setIsRefreshingStatuses(false);
-    }
-  };
-
-  useEffect(() => {
-    loadStatuses();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ticketRows.length]);
+  }, [logs]);
 
   const uniqueStatuses = useMemo(() => {
     return Array.from(new Set(ticketRows.map((t) => t.ticketStatus))).sort();
@@ -99,7 +71,7 @@ export default function JiraTicketsTab({ logs = [], onSelectRow }) {
     const uniqueCreators = new Set(ticketRows.map((t) => t.createdBy.toLowerCase())).size;
     const resolvedCount = ticketRows.filter((t) => {
       const s = t.ticketStatus.toLowerCase();
-      return t.ticketCategory === 'done' || s.includes('done') || s.includes('resolved') || s.includes('closed');
+      return s.includes('done') || s.includes('resolved') || s.includes('closed');
     }).length;
     const openCount = ticketRows.length - resolvedCount;
     return {
@@ -147,9 +119,7 @@ export default function JiraTicketsTab({ logs = [], onSelectRow }) {
             <CheckCircle2 className="w-4 h-4 text-emerald-500" />
           </div>
           <div className="mt-2 text-2xl font-extrabold text-slate-900 dark:text-white">{summary.resolvedCount}</div>
-          <div className="mt-1 text-[11px] text-slate-500">
-            {jiraApiConfigured ? 'Synced live from Jira Cloud' : 'Configure JIRA_API_TOKEN for live sync'}
-          </div>
+          <div className="mt-1 text-[11px] text-slate-500">Synced via n8n Data Table</div>
         </div>
       </div>
 
@@ -162,7 +132,7 @@ export default function JiraTicketsTab({ logs = [], onSelectRow }) {
               <span>JIRA Escalation Tickets</span>
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              All JIRA tickets created via the HR Agent, creator identity, and current ticket status.
+              All JIRA tickets created via the HR Agent, creator identity, and status/comments synced from n8n.
             </p>
           </div>
 
@@ -192,16 +162,18 @@ export default function JiraTicketsTab({ logs = [], onSelectRow }) {
               </select>
             </div>
 
-            <button
-              type="button"
-              onClick={loadStatuses}
-              disabled={isRefreshingStatuses}
-              className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
-              title="Refresh live Jira ticket statuses"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingStatuses ? 'animate-spin' : ''}`} />
-              <span>Sync Status</span>
-            </button>
+            {onRefreshLogs && (
+              <button
+                type="button"
+                onClick={onRefreshLogs}
+                disabled={isRefreshing}
+                className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+                title="Refresh ticket statuses and comments from n8n"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
+                <span>Refresh</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -263,7 +235,6 @@ export default function JiraTicketsTab({ logs = [], onSelectRow }) {
                     <td className="py-3 px-4 whitespace-nowrap">
                       <span
                         className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${getStatusBadgeClasses(
-                          ticket.ticketCategory,
                           ticket.ticketStatus
                         )}`}
                       >

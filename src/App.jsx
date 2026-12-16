@@ -903,7 +903,7 @@ export default function App() {
         )}
 
         {canViewJiraTickets && activeView === 'jira' ? (
-          <JiraTicketsTab logs={logs} onSelectRow={setSelectedLog} />
+          <JiraTicketsTab logs={logs} onSelectRow={setSelectedLog} onRefreshLogs={() => loadData(false)} isRefreshing={isLoading} />
         ) : (
           <>
         {/* Top Controls: Time Presets & Calendar Date Range Picker */}
