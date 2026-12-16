@@ -62,6 +62,7 @@ export default function JiraTicketsTab({ logs = [], onSelectRow, onRefreshLogs, 
         t.jiraKey.toLowerCase().includes(q) ||
         t.createdBy.toLowerCase().includes(q) ||
         t.createdByEmail.toLowerCase().includes(q) ||
+        (t.jiraClosedUser || '').toLowerCase().includes(q) ||
         (t.cleanQuestion || '').toLowerCase().includes(q)
       );
     });
@@ -242,20 +243,27 @@ export default function JiraTicketsTab({ logs = [], onSelectRow, onRefreshLogs, 
                       </span>
                     </td>
                     <td className="py-3 px-4 max-w-xs">
-                      {ticket.lastJiraComment ? (
+                      {ticket.lastJiraComment || ticket.jiraClosedUser || ticket.jiraCommentAddedDate ? (
                         <div className="space-y-0.5">
                           <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-800 dark:text-slate-200">
                             <MessageSquare className="w-3 h-3 text-blue-500 shrink-0" />
-                            <span className="truncate">{ticket.lastJiraComment.author}</span>
+                            <span className="truncate">{ticket.jiraClosedUser || ticket.lastJiraComment?.author || 'HR Team'}</span>
                             {ticket.jiraComments.length > 1 && (
                               <span className="px-1.5 py-0.2 rounded bg-slate-100 dark:bg-slate-800 text-[10px] text-slate-500">
                                 {ticket.jiraComments.length}
                               </span>
                             )}
                           </div>
-                          <p className="text-[11px] text-slate-600 dark:text-slate-400 line-clamp-2" title={ticket.lastJiraComment.body}>
-                            {ticket.lastJiraComment.body}
-                          </p>
+                          {ticket.lastJiraComment?.body && (
+                            <p className="text-[11px] text-slate-600 dark:text-slate-400 line-clamp-2" title={ticket.lastJiraComment.body}>
+                              {ticket.lastJiraComment.body}
+                            </p>
+                          )}
+                          {(ticket.jiraCommentUpdatedDate || ticket.jiraCommentAddedDate || ticket.lastJiraComment?.created) && (
+                            <div className="text-[10px] text-slate-400">
+                              {new Date(ticket.jiraCommentUpdatedDate || ticket.jiraCommentAddedDate || ticket.lastJiraComment.created).toLocaleString()}
+                            </div>
+                          )}
                         </div>
                       ) : (
                         <span className="text-[11px] text-slate-400 italic">No comments yet</span>

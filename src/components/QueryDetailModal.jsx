@@ -199,19 +199,40 @@ export default function QueryDetailModal({ log, onClose }) {
           </div>
 
           {/* Synced JIRA Status & HR Comments */}
-          {log.jiraNumber && (log.ticketStatus || (log.jiraComments && log.jiraComments.length > 0)) && (
+          {log.jiraNumber && (log.ticketStatus || log.jiraStatus || log.jiraClosedUser || log.jiraCommentAddedDate || (log.jiraComments && log.jiraComments.length > 0)) && (
             <div className="bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <div className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 flex items-center gap-2">
                   <Ticket className="w-3.5 h-3.5 text-amber-500" />
                   <span>JIRA Ticket Sync ({log.jiraNumber})</span>
                 </div>
-                {log.ticketStatus && (
+                {(log.ticketStatus || log.jiraStatus) && (
                   <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-blue-500/10 text-blue-700 dark:text-blue-300 border border-blue-500/30">
-                    {log.ticketStatus}
+                    {log.ticketStatus || log.jiraStatus}
                   </span>
                 )}
               </div>
+
+              {(log.jiraClosedUser || log.jiraCommentAddedDate || log.jiraCommentUpdatedDate) && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-2.5">
+                  <div>
+                    <span className="text-slate-400 block">Handled / Commented By</span>
+                    <span className="font-semibold text-slate-800 dark:text-slate-200">{log.jiraClosedUser || '—'}</span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400 block">Comment Added</span>
+                    <span className="font-semibold text-slate-800 dark:text-slate-200">
+                      {log.jiraCommentAddedDate ? new Date(log.jiraCommentAddedDate).toLocaleString() : '—'}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400 block">Comment Updated</span>
+                    <span className="font-semibold text-slate-800 dark:text-slate-200">
+                      {log.jiraCommentUpdatedDate ? new Date(log.jiraCommentUpdatedDate).toLocaleString() : '—'}
+                    </span>
+                  </div>
+                </div>
+              )}
 
               {log.jiraComments && log.jiraComments.length > 0 ? (
                 <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
