@@ -150,14 +150,45 @@ export function normalizeRow(row) {
   const jiraUrl = getJiraWebUrl(jiraNumber, row.JIRA_URL);
   const rawComments = row.JIRA_COMMENTS ?? row.jira_comments ?? row.jiraComments ?? null;
   let jiraComments = [];
+
+  const sortCommentsByDateAsc = (list) =>
+    [...list].sort((a, b) => {
+      const ta = a?.created ? new Date(a.created).getTime() : 0;
+      const tb = b?.created ? new Date(b.created).getTime() : 0;
+      if (!Number.isNaN(ta) && !Number.isNaN(tb) && ta !== tb) return ta - tb;
+      return 0;
+    });
+
   if (Array.isArray(rawComments)) {
-    jiraComments = rawComments;
+    jiraComments = sortCommentsByDateAsc(rawComments);
   } else if (typeof rawComments === 'string' && rawComments.trim()) {
-    try {
-      const parsed = JSON.parse(rawComments);
-      jiraComments = Array.isArray(parsed) ? parsed : [{ author: 'HR Team', body: rawComments.trim(), created: null }];
-    } catch {
-      jiraComments = [{ author: 'HR Team', body: rawComments.trim(), created: null }];
+    const trimmed = rawComments.trim();
+    let parsedJson = null;
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) parsedJson = parsed;
+      } catch {}
+    }
+
+    if (parsedJson) {
+      jiraComments = sortCommentsByDateAsc(parsedJson);
+    } else {
+      const blocks = trimmed.split(/\s*-{4,}\s*/).map((b) => b.trim()).filter(Boolean);
+      const parsedBlocks = blocks.map((block) => {
+        const authorMatch = block.match(/Author:\s*(.+?)(?=\s+Date:|\s*\n|Comment:|$)/i);
+        const dateMatch = block.match(/Date:\s*([^\s\n]+)/i);
+        const commentMatch = block.match(/Comment:\s*([\s\S]+)$/i);
+        if (authorMatch || dateMatch || commentMatch) {
+          return {
+            author: (authorMatch?.[1] || 'HR Team').trim(),
+            created: dateMatch?.[1]?.trim() || null,
+            body: (commentMatch?.[1] || block).trim(),
+          };
+        }
+        return { author: 'HR Team', body: block, created: null };
+      });
+      jiraComments = sortCommentsByDateAsc(parsedBlocks);
     }
   }
 
