@@ -275,6 +275,22 @@ async function initDatabase() {
 
       console.log('[DB] Table `user_information` verified and ready.');
 
+      // Ensure `jira_ticket_sync` table exists for live Jira statuses & HR comments
+      await connection.query(`
+        CREATE TABLE IF NOT EXISTS \`jira_ticket_sync\` (
+          \`ticket_key\` VARCHAR(50) PRIMARY KEY,
+          \`status_name\` VARCHAR(100) NOT NULL DEFAULT 'Open',
+          \`status_category\` VARCHAR(50) NOT NULL DEFAULT 'new',
+          \`assignee_name\` VARCHAR(255) NULL,
+          \`comments_json\` LONGTEXT NULL,
+          \`last_comment_author\` VARCHAR(255) NULL,
+          \`last_comment_text\` TEXT NULL,
+          \`last_comment_at\` DATETIME NULL,
+          \`source\` VARCHAR(50) DEFAULT 'jira_api',
+          \`updated_at\` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      `);
+
       // Ensure `quota_settings` table exists automatically
       await connection.query(`
         CREATE TABLE IF NOT EXISTS \`quota_settings\` (
@@ -1375,8 +1391,75 @@ app.all('/api/quota', quotaHandler);
 app.all('/api/quota.php', quotaHandler);
 
 // -----------------------------------------------------------------------------
-// JIRA LIVE TICKET STATUSES (Admin & HR Only)
+// JIRA LIVE TICKET STATUSES & COMMENTS SYNC (Admin & HR Only + Jira Webhook)
 // -----------------------------------------------------------------------------
+function extractJiraText(node) {
+  if (!node) return '';
+  if (typeof node === 'string') return node.trim();
+  if (Array.isArray(node)) return node.map(extractJiraText).filter(Boolean).join(' ').trim();
+  if (typeof node === 'object') {
+    if (typeof node.text === 'string') return node.text;
+    if (Array.isArray(node.content)) {
+      const parts = node.content.map(extractJiraText).filter(Boolean);
+      const joiner = node.type === 'doc' || node.type === 'paragraph' ? '\n' : ' ';
+      return parts.join(joiner).trim();
+    }
+  }
+  return '';
+}
+
+function normalizeJiraComments(rawComments = []) {
+  return (rawComments || [])
+    .map((c) => ({
+      id: String(c?.id || ''),
+      author: c?.author?.displayName || c?.author?.emailAddress || c?.updateAuthor?.displayName || 'HR Team',
+      body: extractJiraText(c?.body),
+      created: c?.created || c?.updated || null,
+    }))
+    .filter((c) => c.body);
+}
+
+async function upsertJiraTicketSync(ticketKey, data = {}) {
+  if (!pool || !ticketKey) return;
+  const key = String(ticketKey).trim().toUpperCase();
+  const statusName = String(data.name || 'Open').slice(0, 100);
+  const statusCategory = String(data.category || 'new').slice(0, 50);
+  const assigneeName = data.assignee ? String(data.assignee).slice(0, 255) : null;
+  const comments = Array.isArray(data.comments) ? data.comments : [];
+  const lastComment = comments.length > 0 ? comments[comments.length - 1] : null;
+  const lastAuthor = lastComment?.author ? String(lastComment.author).slice(0, 255) : null;
+  const lastText = lastComment?.body ? String(lastComment.body).slice(0, 2000) : null;
+  const lastAt = lastComment?.created ? new Date(lastComment.created) : null;
+  const validLastAt = lastAt && !Number.isNaN(lastAt.getTime()) ? lastAt : null;
+
+  await pool.query(
+    `INSERT INTO jira_ticket_sync
+      (ticket_key, status_name, status_category, assignee_name, comments_json, last_comment_author, last_comment_text, last_comment_at, source, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
+     ON DUPLICATE KEY UPDATE
+      status_name = VALUES(status_name),
+      status_category = VALUES(status_category),
+      assignee_name = COALESCE(VALUES(assignee_name), assignee_name),
+      comments_json = IF(VALUES(comments_json) IS NOT NULL AND VALUES(comments_json) != '[]', VALUES(comments_json), comments_json),
+      last_comment_author = COALESCE(VALUES(last_comment_author), last_comment_author),
+      last_comment_text = COALESCE(VALUES(last_comment_text), last_comment_text),
+      last_comment_at = COALESCE(VALUES(last_comment_at), last_comment_at),
+      source = VALUES(source),
+      updated_at = NOW()`,
+    [
+      key,
+      statusName,
+      statusCategory,
+      assigneeName,
+      JSON.stringify(comments),
+      lastAuthor,
+      lastText,
+      validLastAt,
+      String(data.source || 'jira_api').slice(0, 50),
+    ]
+  );
+}
+
 app.get('/api/jira/statuses', async (req, res) => {
   const session = verifySessionToken(req);
   if (!session) {
@@ -1393,22 +1476,55 @@ app.get('/api/jira/statuses', async (req, res) => {
     .filter((k) => /^[A-Z][A-Z0-9]+-\d+$/.test(k))
     .slice(0, 100);
 
-  if (keys.length === 0) {
-    return res.json({ success: true, configured: Boolean(process.env.JIRA_EMAIL && process.env.JIRA_API_TOKEN), statuses: {} });
-  }
-
   const jiraBaseUrl = String(process.env.JIRA_BASE_URL || 'https://ram25tgh.atlassian.net').replace(/\/+$/, '');
   const jiraEmail = String(process.env.JIRA_EMAIL || '').trim();
   const jiraToken = String(process.env.JIRA_API_TOKEN || '').trim();
+  const configured = Boolean(jiraEmail && jiraToken);
 
-  if (!jiraEmail || !jiraToken) {
-    return res.json({ success: true, configured: false, statuses: {} });
+  if (keys.length === 0) {
+    return res.json({ success: true, configured, statuses: {} });
   }
 
+  // 1. Load any persisted statuses & comments from MySQL (including Jira webhook updates)
+  const statuses = {};
+  if (pool) {
+    try {
+      const [rows] = await pool.query(
+        'SELECT ticket_key, status_name, status_category, assignee_name, comments_json, last_comment_author, last_comment_text, last_comment_at, updated_at FROM jira_ticket_sync WHERE ticket_key IN (?)',
+        [keys]
+      );
+      for (const r of rows) {
+        let parsedComments = [];
+        try {
+          parsedComments = r.comments_json ? JSON.parse(r.comments_json) : [];
+        } catch {}
+        statuses[r.ticket_key] = {
+          name: r.status_name || 'Open',
+          category: r.status_category || 'new',
+          assignee: r.assignee_name || null,
+          comments: parsedComments,
+          lastComment: r.last_comment_text
+            ? {
+                author: r.last_comment_author || 'HR Team',
+                body: r.last_comment_text,
+                created: r.last_comment_at || r.updated_at,
+              }
+            : parsedComments[parsedComments.length - 1] || null,
+          updatedAt: r.updated_at,
+        };
+      }
+    } catch {}
+  }
+
+  if (!configured) {
+    return res.json({ success: true, configured: false, statuses });
+  }
+
+  // 2. Fetch live status + comments from Jira Cloud REST API and persist to MySQL
   try {
     const authHeader = `Basic ${Buffer.from(`${jiraEmail}:${jiraToken}`).toString('base64')}`;
     const jql = `key in (${keys.join(',')})`;
-    const jiraUrl = `${jiraBaseUrl}/rest/api/3/search/jql?jql=${encodeURIComponent(jql)}&fields=status&maxResults=${keys.length}`;
+    const jiraUrl = `${jiraBaseUrl}/rest/api/3/search/jql?jql=${encodeURIComponent(jql)}&fields=status,comment,assignee,updated&maxResults=${keys.length}`;
     const upstream = await fetch(jiraUrl, {
       method: 'GET',
       headers: {
@@ -1418,22 +1534,94 @@ app.get('/api/jira/statuses', async (req, res) => {
     });
 
     if (!upstream.ok) {
-      return res.json({ success: false, configured: true, statuses: {}, error: `Jira API returned HTTP ${upstream.status}` });
+      return res.json({ success: false, configured: true, statuses, error: `Jira API returned HTTP ${upstream.status}` });
     }
 
     const data = await upstream.json();
-    const statuses = {};
     for (const issue of data.issues || []) {
-      if (issue?.key && issue?.fields?.status) {
-        statuses[issue.key] = {
-          name: issue.fields.status.name || 'Open',
-          category: issue.fields.status.statusCategory?.key || 'new',
-        };
-      }
+      if (!issue?.key || !issue?.fields?.status) continue;
+      const comments = normalizeJiraComments(issue.fields.comment?.comments || []);
+      const entry = {
+        name: issue.fields.status.name || 'Open',
+        category: issue.fields.status.statusCategory?.key || 'new',
+        assignee: issue.fields.assignee?.displayName || null,
+        comments,
+        lastComment: comments.length > 0 ? comments[comments.length - 1] : null,
+        updatedAt: issue.fields.updated || new Date().toISOString(),
+        source: 'jira_api',
+      };
+      statuses[issue.key] = entry;
+      await upsertJiraTicketSync(issue.key, entry).catch(() => {});
     }
     return res.json({ success: true, configured: true, statuses });
   } catch (err) {
-    return res.json({ success: false, configured: true, statuses: {}, error: err.message });
+    return res.json({ success: false, configured: true, statuses, error: err.message });
+  }
+});
+
+// Real-time Jira Webhook endpoint (receives issue status & comment updates from Jira Cloud)
+app.post('/api/jira/webhook', async (req, res) => {
+  const expectedSecret = String(process.env.JIRA_WEBHOOK_SECRET || '').trim();
+  if (expectedSecret) {
+    const provided = String(req.query.secret || req.headers['x-jira-webhook-secret'] || '').trim();
+    const a = Buffer.from(provided);
+    const b = Buffer.from(expectedSecret);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      return res.status(401).json({ success: false, error: 'Invalid Jira webhook secret.' });
+    }
+  }
+
+  try {
+    const payload = req.body || {};
+    const issue = payload.issue || {};
+    const key = String(issue.key || '').trim().toUpperCase();
+    if (!key) {
+      return res.status(400).json({ success: false, error: 'Missing issue.key in Jira webhook payload.' });
+    }
+
+    // Load existing comments so single-comment webhooks append cleanly
+    let existingComments = [];
+    let existingStatus = { name: 'Open', category: 'new', assignee: null };
+    if (pool) {
+      const [rows] = await pool.query(
+        'SELECT status_name, status_category, assignee_name, comments_json FROM jira_ticket_sync WHERE ticket_key = ? LIMIT 1',
+        [key]
+      );
+      if (rows.length > 0) {
+        existingStatus = {
+          name: rows[0].status_name || 'Open',
+          category: rows[0].status_category || 'new',
+          assignee: rows[0].assignee_name || null,
+        };
+        try {
+          existingComments = rows[0].comments_json ? JSON.parse(rows[0].comments_json) : [];
+        } catch {}
+      }
+    }
+
+    const fieldsComments = normalizeJiraComments(issue.fields?.comment?.comments || []);
+    let mergedComments = fieldsComments.length > 0 ? fieldsComments : existingComments;
+
+    if (payload.comment) {
+      const incoming = normalizeJiraComments([payload.comment])[0];
+      if (incoming) {
+        const idx = mergedComments.findIndex((c) => c.id && c.id === incoming.id);
+        if (idx >= 0) mergedComments[idx] = incoming;
+        else mergedComments = [...mergedComments, incoming];
+      }
+    }
+
+    await upsertJiraTicketSync(key, {
+      name: issue.fields?.status?.name || existingStatus.name,
+      category: issue.fields?.status?.statusCategory?.key || existingStatus.category,
+      assignee: issue.fields?.assignee?.displayName || existingStatus.assignee,
+      comments: mergedComments,
+      source: 'jira_webhook',
+    });
+
+    return res.json({ success: true, ticketKey: key, syncedComments: mergedComments.length });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
   }
 });
 

@@ -10,6 +10,7 @@ import {
   AlertCircle,
   Eye,
   Filter,
+  MessageSquare,
 } from 'lucide-react';
 import { fetchJiraTicketStatuses } from '../services/n8nApi';
 
@@ -39,6 +40,8 @@ export default function JiraTicketsTab({ logs = [], onSelectRow }) {
         const live = liveStatuses[key];
         const statusName = live?.name || item.jiraStatus || 'Created / Open';
         const statusCategory = live?.category || 'new';
+        const comments = Array.isArray(live?.comments) ? live.comments : [];
+        const lastComment = live?.lastComment || (comments.length > 0 ? comments[comments.length - 1] : null);
         return {
           ...item,
           jiraKey: key,
@@ -46,6 +49,9 @@ export default function JiraTicketsTab({ logs = [], onSelectRow }) {
           createdByEmail: item.user_email || item.email || '',
           ticketStatus: statusName,
           ticketCategory: statusCategory,
+          jiraAssignee: live?.assignee || null,
+          jiraComments: comments,
+          lastJiraComment: lastComment,
         };
       })
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
@@ -207,6 +213,7 @@ export default function JiraTicketsTab({ logs = [], onSelectRow }) {
                 <th className="py-3 px-4 font-bold">Created By</th>
                 <th className="py-3 px-4 font-bold">Employee Query</th>
                 <th className="py-3 px-4 font-bold">Status</th>
+                <th className="py-3 px-4 font-bold">Latest HR / Jira Comment</th>
                 <th className="py-3 px-4 font-bold">Created At</th>
                 <th className="py-3 px-4 font-bold text-right">Actions</th>
               </tr>
@@ -214,7 +221,7 @@ export default function JiraTicketsTab({ logs = [], onSelectRow }) {
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
               {filteredTickets.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-10 text-center text-slate-500 dark:text-slate-400">
+                  <td colSpan={7} className="py-10 text-center text-slate-500 dark:text-slate-400">
                     No JIRA tickets found matching your filters.
                   </td>
                 </tr>
@@ -262,6 +269,26 @@ export default function JiraTicketsTab({ logs = [], onSelectRow }) {
                       >
                         {ticket.ticketStatus}
                       </span>
+                    </td>
+                    <td className="py-3 px-4 max-w-xs">
+                      {ticket.lastJiraComment ? (
+                        <div className="space-y-0.5">
+                          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-800 dark:text-slate-200">
+                            <MessageSquare className="w-3 h-3 text-blue-500 shrink-0" />
+                            <span className="truncate">{ticket.lastJiraComment.author}</span>
+                            {ticket.jiraComments.length > 1 && (
+                              <span className="px-1.5 py-0.2 rounded bg-slate-100 dark:bg-slate-800 text-[10px] text-slate-500">
+                                {ticket.jiraComments.length}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-slate-600 dark:text-slate-400 line-clamp-2" title={ticket.lastJiraComment.body}>
+                            {ticket.lastJiraComment.body}
+                          </p>
+                        </div>
+                      ) : (
+                        <span className="text-[11px] text-slate-400 italic">No comments yet</span>
+                      )}
                     </td>
                     <td className="py-3 px-4 whitespace-nowrap text-slate-500 dark:text-slate-400">
                       <span className="inline-flex items-center gap-1">

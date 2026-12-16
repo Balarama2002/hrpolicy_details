@@ -198,6 +198,39 @@ export default function QueryDetailModal({ log, onClose }) {
             </div>
           </div>
 
+          {/* Synced JIRA Status & HR Comments */}
+          {log.jiraNumber && (log.ticketStatus || (log.jiraComments && log.jiraComments.length > 0)) && (
+            <div className="bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 flex items-center gap-2">
+                  <Ticket className="w-3.5 h-3.5 text-amber-500" />
+                  <span>JIRA Ticket Sync ({log.jiraNumber})</span>
+                </div>
+                {log.ticketStatus && (
+                  <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-blue-500/10 text-blue-700 dark:text-blue-300 border border-blue-500/30">
+                    {log.ticketStatus}
+                  </span>
+                )}
+              </div>
+
+              {log.jiraComments && log.jiraComments.length > 0 ? (
+                <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                  {log.jiraComments.map((c, idx) => (
+                    <div key={c.id || idx} className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs space-y-1">
+                      <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                        <span className="font-bold text-slate-800 dark:text-slate-200">{c.author}</span>
+                        {c.created && <span>{new Date(c.created).toLocaleString()}</span>}
+                      </div>
+                      <p className="text-slate-700 dark:text-slate-300 whitespace-pre-wrap">{c.body}</p>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-slate-500 dark:text-slate-400 italic">No synced Jira comments yet.</p>
+              )}
+            </div>
+          )}
+
         </div>
 
         {/* Modal Footer */}
