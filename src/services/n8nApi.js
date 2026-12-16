@@ -163,6 +163,7 @@ export function normalizeRow(row) {
     email: employeeEmail,
     jiraNumber: jiraNumber,
     jiraUrl: jiraUrl,
+    jiraStatus: row.JIRA_STATUS || row.jira_status || row.jiraStatus || null,
     rawQuestion: row.QUESTION || '',
     cleanQuestion: row.cleanQuestion || cleanText(row.QUESTION),
     rawResponse: row.RESPONSE || '',
@@ -249,6 +250,39 @@ export async function testN8nConnection(baseUrl, apiKey) {
     }
   } catch (error) {
     throw error;
+  }
+}
+
+// Fetch live Jira ticket statuses via backend proxy (Admin & HR only)
+export async function fetchJiraTicketStatuses(keys = []) {
+  const cleanKeys = Array.from(new Set((keys || []).map((k) => String(k || '').trim().toUpperCase()).filter(Boolean)));
+  if (cleanKeys.length === 0) return { configured: false, statuses: {} };
+
+  let authHeader = '';
+  try {
+    const raw = localStorage.getItem('tgh_hostinger_user_session');
+    const parsed = raw ? JSON.parse(raw) : null;
+    if (parsed?.token) authHeader = `Bearer ${parsed.token}`;
+  } catch {}
+
+  if (!authHeader) return { configured: false, statuses: {} };
+
+  try {
+    const res = await fetch(`/api/jira/statuses?keys=${encodeURIComponent(cleanKeys.slice(0, 100).join(','))}`, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        Authorization: authHeader,
+      },
+    });
+    if (!res.ok) return { configured: false, statuses: {} };
+    const data = await res.json();
+    return {
+      configured: Boolean(data?.configured),
+      statuses: data?.statuses || {},
+    };
+  } catch {
+    return { configured: false, statuses: {} };
   }
 }
 

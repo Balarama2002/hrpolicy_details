@@ -11,11 +11,18 @@ function devApiPlugin() {
   const DEV_SESSION_SECRET = process.env.AUTH_SECRET || process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
   const DEV_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 
+  function normalizeDevRole(val) {
+    const clean = String(val || '').trim().toLowerCase();
+    if (clean === 'admin') return 'admin';
+    if (clean === 'hr') return 'hr';
+    return 'technical';
+  }
+
   function signDevToken(user) {
     const payloadObj = {
       id: String(user.id),
       email: String(user.email || '').toLowerCase(),
-      role: user.role === 'admin' ? 'admin' : 'technical',
+      role: normalizeDevRole(user.role),
       iat: Date.now(),
       exp: Date.now() + DEV_SESSION_TTL_MS,
     };
@@ -473,7 +480,7 @@ function devApiPlugin() {
               if (reqAction === 'add-user') {
                 const fullName = (body.full_name || body.fullName || '').trim();
                 const department = (body.department || 'Engineering & IT').trim();
-                const role = body.role === 'admin' ? 'admin' : 'technical';
+                const role = normalizeDevRole(body.role);
 
                 if (!email || !fullName) {
                   res.statusCode = 400;
@@ -567,7 +574,7 @@ function devApiPlugin() {
                     continue;
                   }
 
-                  if (rawRole && rawRole !== 'admin' && rawRole !== 'technical') {
+                  if (rawRole && rawRole !== 'admin' && rawRole !== 'hr' && rawRole !== 'technical') {
                     failed.push({ email: cleanEmail, full_name: fullName, error: `Invalid role "${rawRole}".` });
                     continue;
                   }
@@ -577,7 +584,7 @@ function devApiPlugin() {
                     continue;
                   }
 
-                  const role = rawRole === 'admin' ? 'admin' : 'technical';
+                  const role = normalizeDevRole(rawRole);
                   const newUser = {
                     id: String(Date.now() + i),
                     email: cleanEmail,
@@ -627,7 +634,7 @@ function devApiPlugin() {
               // 5. ADMIN PORTAL: UPDATE USER ROLE
               // -------------------------------------------------------------
               if (reqAction === 'update-user-role') {
-                const targetRole = body.role === 'admin' ? 'admin' : 'technical';
+                const targetRole = normalizeDevRole(body.role);
                 const user = devUsers.get(email);
                 if (!user) {
                   res.statusCode = 404;
@@ -666,7 +673,7 @@ function devApiPlugin() {
               if (reqAction === 'update-user') {
                 const fullName = (body.full_name || body.fullName || '').trim();
                 const department = (body.department || 'Engineering & IT').trim() || 'Engineering & IT';
-                const targetRole = body.role === 'admin' ? 'admin' : 'technical';
+                const targetRole = normalizeDevRole(body.role);
                 const user = devUsers.get(email);
                 if (!user) {
                   res.statusCode = 404;
@@ -1252,7 +1259,24 @@ function devApiPlugin() {
         next();
       });
 
-      // 2. n8n CORS Proxy
+      // 2. JIRA Live Statuses (Admin & HR Only)
+      server.middlewares.use('/api/jira/statuses', async (req, res) => {
+        res.setHeader('Content-Type', 'application/json');
+        const session = verifyDevToken(req);
+        if (!session) {
+          res.statusCode = 401;
+          res.end(JSON.stringify({ success: false, error: 'Authentication required.' }));
+          return;
+        }
+        if (session.role !== 'admin' && session.role !== 'hr') {
+          res.statusCode = 403;
+          res.end(JSON.stringify({ success: false, error: 'Admin or HR access required.' }));
+          return;
+        }
+        res.end(JSON.stringify({ success: true, configured: false, statuses: {} }));
+      });
+
+      // 3. n8n CORS Proxy
       server.middlewares.use('/api/proxy', async (req, res) => {
         try {
           const urlObj = new URL(req.url, 'http://localhost:5173');

@@ -312,7 +312,7 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
     setEditUserForm({
       full_name: targetUser.full_name || '',
       department: targetUser.department || 'Engineering & IT',
-      role: targetUser.role === 'admin' ? 'admin' : 'technical',
+      role: targetUser.role === 'admin' ? 'admin' : targetUser.role === 'hr' ? 'hr' : 'technical',
     });
   };
 
@@ -490,7 +490,8 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
   );
 
   const adminCount = safeUsers.filter(u => u.role === 'admin').length;
-  const technicalCount = safeUsers.filter(u => u.role !== 'admin').length;
+  const hrCount = safeUsers.filter(u => u.role === 'hr').length;
+  const technicalCount = safeUsers.filter(u => u.role !== 'admin' && u.role !== 'hr').length;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-slate-950/80 backdrop-blur-md animate-fadeIn">
@@ -619,6 +620,16 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
               </div>
 
               <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+                  <Shield className="w-4 h-4" />
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-400 font-medium">Org Analytics & JIRA</div>
+                  <div className="text-sm font-bold text-slate-800 dark:text-white">{hrCount} HR</div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-3">
                 <div className="w-9 h-9 rounded-xl bg-blue-500/10 text-blue-600 dark:text-blue-400 flex items-center justify-center">
                   <Code2 className="w-4 h-4" />
                 </div>
@@ -714,7 +725,7 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
                       Bulk Upload Users via CSV
                     </h4>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                      Expected columns: <span className="font-semibold text-slate-700 dark:text-slate-200">Full Name *</span>, <span className="font-semibold text-slate-700 dark:text-slate-200">Corporate Email *</span>, <span className="font-semibold text-slate-700 dark:text-slate-200">Department</span>, <span className="font-semibold text-slate-700 dark:text-slate-200">Role</span> (<code className="font-mono">technical</code> or <code className="font-mono">admin</code>)
+                      Expected columns: <span className="font-semibold text-slate-700 dark:text-slate-200">Full Name *</span>, <span className="font-semibold text-slate-700 dark:text-slate-200">Corporate Email *</span>, <span className="font-semibold text-slate-700 dark:text-slate-200">Department</span>, <span className="font-semibold text-slate-700 dark:text-slate-200">Role</span> (<code className="font-mono">technical</code>, <code className="font-mono">hr</code>, or <code className="font-mono">admin</code>)
                     </p>
                   </div>
                   <button
@@ -856,10 +867,13 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
                                   className={`px-2 py-1 rounded-lg border text-[11px] font-bold focus:outline-none focus:ring-1 focus:ring-indigo-500 cursor-pointer ${
                                     row.role === 'admin'
                                       ? 'bg-purple-500/10 text-purple-700 dark:text-purple-300 border-purple-500/30'
+                                      : row.role === 'hr'
+                                      ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
                                       : 'bg-blue-500/10 text-blue-700 dark:text-blue-300 border-blue-500/30'
                                   }`}
                                 >
                                   <option value="technical" className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100">Technical</option>
+                                  <option value="hr" className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100">HR</option>
                                   <option value="admin" className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100">Admin</option>
                                 </select>
                               </td>
@@ -994,6 +1008,7 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
                       className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/30"
                     >
                       <option value="technical">Technical (Personal Scope Only)</option>
+                      <option value="hr">HR (Org Analytics & JIRA Tickets)</option>
                       <option value="admin">Admin (Full Organization Telemetry)</option>
                     </select>
                   </div>
@@ -1120,11 +1135,16 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
                                 className={`text-[11px] font-bold rounded-xl pl-2.5 pr-7 py-1.5 border appearance-none cursor-pointer transition-all shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500/30 ${
                                   (isEditingRow ? editUserForm.role === 'admin' : isUserAdmin)
                                     ? 'bg-purple-500/10 text-purple-600 dark:text-purple-400 border-purple-500/30 hover:border-purple-500/50'
+                                    : (isEditingRow ? editUserForm.role === 'hr' : u.role === 'hr')
+                                    ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30 hover:border-emerald-500/50'
                                     : 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/30 hover:border-blue-500/50'
                                 }`}
                               >
                                 <option value="technical" className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 font-semibold">
                                   Technical (Personal Scope)
+                                </option>
+                                <option value="hr" className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 font-semibold">
+                                  HR (Analytics & JIRA)
                                 </option>
                                 <option value="admin" className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 font-semibold">
                                   Admin (Full Access)

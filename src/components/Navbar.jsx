@@ -7,7 +7,8 @@ import {
   User, 
   Users, 
   Crown, 
-  Code2 
+  Code2,
+  Briefcase
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import UserQuotaIndicator from './UserQuotaIndicator';
@@ -21,7 +22,7 @@ export default function Navbar({
   logs = [] 
 }) {
   const isDark = theme === 'dark';
-  const { user, signOut, isAdmin } = useAuth();
+  const { user, signOut, isAdmin, isHR } = useAuth();
 
   const displayName = user?.user_metadata?.full_name || user?.full_name || user?.email?.split('@')[0] || 'User';
   const initial = (displayName[0] || 'U').toUpperCase();
@@ -45,6 +46,11 @@ export default function Navbar({
                   <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-purple-500/15 text-purple-600 dark:text-purple-400 border border-purple-500/30">
                     <Crown className="w-3 h-3" />
                     Admin
+                  </span>
+                ) : isHR ? (
+                  <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30">
+                    <Briefcase className="w-3 h-3" />
+                    HR
                   </span>
                 ) : (
                   <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-blue-500/15 text-blue-600 dark:text-blue-400 border border-blue-500/30">
@@ -105,6 +111,8 @@ export default function Navbar({
                   <div className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold text-white ${
                     isAdmin 
                       ? 'bg-gradient-to-tr from-purple-600 to-indigo-600' 
+                      : isHR
+                      ? 'bg-gradient-to-tr from-emerald-600 to-teal-500'
                       : 'bg-gradient-to-tr from-blue-600 to-cyan-500'
                   }`}>
                     {initial}

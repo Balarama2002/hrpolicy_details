@@ -7,6 +7,7 @@ import TokenAnalyticsChart from './components/TokenAnalyticsChart';
 import ResolutionPieChart from './components/ResolutionPieChart';
 import TopTokenUsersCard from './components/TopTokenUsersCard';
 import AuditLogTable from './components/AuditLogTable';
+import JiraTicketsTab from './components/JiraTicketsTab';
 import QueryDetailModal from './components/QueryDetailModal';
 import TokenAccuracyExplainer from './components/TokenAccuracyExplainer';
 import { 
@@ -23,10 +24,11 @@ import ForceResetPasswordModal from './components/auth/ForceResetPasswordModal';
 import AdminPortalModal from './components/admin/AdminPortalModal';
 import UserQuotaIndicator from './components/UserQuotaIndicator';
 import { checkAndDispatchQuotaAlerts, getQuotaConfig, syncQuotaConfigFromServer, evaluateUserDailyQuota } from './services/quotaService';
-import { Bot, Loader2, Code2, Users, Bell, AlertTriangle, RotateCcw, X } from 'lucide-react';
+import { Bot, Loader2, Code2, Users, Bell, AlertTriangle, RotateCcw, X, Ticket, BarChart3 } from 'lucide-react';
 
 export default function App() {
-  const { isAuthenticated, user, isAdmin, mustResetPassword, isLoading: isAuthLoading } = useAuth();
+  const { isAuthenticated, user, isAdmin, isHR, canViewOrgAnalytics, canViewJiraTickets, mustResetPassword, isLoading: isAuthLoading } = useAuth();
+  const [activeView, setActiveView] = useState('analytics');
   const [isAdminPortalOpen, setIsAdminPortalOpen] = useState(false);
   const [proactiveAlertNotice, setProactiveAlertNotice] = useState('');
   const [quotaTick, setQuotaTick] = useState(0);
@@ -135,10 +137,10 @@ export default function App() {
   }, [dateRange.from, dateRange.to]);
 
   // 1. Role-Based Access Control (RBAC) Scoping:
-  // - Administrator: Sees complete organization data across all employees
+  // - Administrator & HR: See complete organization analytics & LLM consumption
   // - Technical / Member: Sees strictly the queries and tokens utilized by themselves
   const userScopedLogs = useMemo(() => {
-    if (isAdmin) return logs;
+    if (canViewOrgAnalytics) return logs;
     const userFullName = (user?.full_name || user?.user_metadata?.full_name || user?.name || '').trim().toLowerCase();
     const userEmail = (user?.email || '').trim().toLowerCase();
     const usernamePart = userEmail.split('@')[0].toLowerCase();
@@ -167,7 +169,7 @@ export default function App() {
 
       return false;
     });
-  }, [logs, isAdmin, user]);
+  }, [logs, canViewOrgAnalytics, user]);
 
   // Filter logs by preset or full calendar date range
   const filteredLogs = useMemo(() => {
@@ -695,10 +697,10 @@ export default function App() {
     if (timePreset === 'year') {
       return `Year ${referenceDate.getFullYear()}`;
     }
-    return isAdmin 
+    return canViewOrgAnalytics 
       ? `All Recorded History (${logs.length} Queries)`
       : `Personal History (${userScopedLogs.length} Queries)`;
-  }, [timePreset, dateRange, filteredLogs.length, referenceDate, logs.length, userScopedLogs.length, isAdmin]);
+  }, [timePreset, dateRange, filteredLogs.length, referenceDate, logs.length, userScopedLogs.length, canViewOrgAnalytics]);
 
   const periodLabel = useMemo(() => {
     if (dateRange.from || dateRange.to) {
@@ -748,7 +750,7 @@ export default function App() {
       <main className="flex-1 w-full max-w-[1850px] mx-auto px-4 sm:px-6 lg:px-10 xl:px-12 py-5 space-y-4 sm:space-y-5">
         
         {/* Personal Scope Indicator for Technical Staff */}
-        {!isAdmin && (() => {
+        {!canViewOrgAnalytics && (() => {
           const qc = getQuotaConfig();
           const userQuota = evaluateUserDailyQuota(user, logs, qc);
           const isExceeded = userQuota.isExceeded;
@@ -862,6 +864,48 @@ export default function App() {
           </div>
         )}
 
+        {/* Admin & HR Navigation Tabs: Analytics vs JIRA Tickets */}
+        {canViewJiraTickets && (
+          <div className="flex items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
+            <button
+              type="button"
+              onClick={() => setActiveView('analytics')}
+              className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-all cursor-pointer ${
+                activeView === 'analytics'
+                  ? 'bg-blue-600 text-white shadow-sm shadow-blue-500/20'
+                  : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
+            >
+              <BarChart3 className="w-3.5 h-3.5" />
+              <span>Analytics & LLM Consumption</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveView('jira')}
+              className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-all cursor-pointer ${
+                activeView === 'jira'
+                  ? 'bg-amber-500 text-slate-950 shadow-sm shadow-amber-500/20'
+                  : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Ticket className="w-3.5 h-3.5" />
+              <span>JIRA Tickets</span>
+              <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-extrabold ${
+                activeView === 'jira'
+                  ? 'bg-slate-950/15 text-slate-950'
+                  : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+              }`}>
+                {logs.filter((l) => Boolean(l.jiraNumber)).length}
+              </span>
+            </button>
+          </div>
+        )}
+
+        {canViewJiraTickets && activeView === 'jira' ? (
+          <JiraTicketsTab logs={logs} onSelectRow={setSelectedLog} />
+        ) : (
+          <>
         {/* Top Controls: Time Presets & Calendar Date Range Picker */}
         <TimeFilter
           currentPreset={timePreset}
@@ -918,6 +962,8 @@ export default function App() {
             totalOrgTokens={stats.totalTokens} 
           />
         )}
+          </>
+        )}
 
       </main>
 
@@ -931,11 +977,13 @@ export default function App() {
       </footer>
 
       {/* Modals */}
-      <AdminPortalModal
-        isOpen={isAdminPortalOpen}
-        onClose={() => setIsAdminPortalOpen(false)}
-        logs={logs}
-      />
+      {isAdmin && (
+        <AdminPortalModal
+          isOpen={isAdminPortalOpen}
+          onClose={() => setIsAdminPortalOpen(false)}
+          logs={logs}
+        />
+      )}
       <ForceResetPasswordModal isOpen={mustResetPassword} />
       {selectedLog && (
         <QueryDetailModal

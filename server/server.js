@@ -29,11 +29,18 @@ const SESSION_SECRET = process.env.AUTH_SECRET || process.env.SESSION_SECRET || 
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 const userCreatedWebhookCooldown = new Map();
 
+function normalizeRole(value) {
+  const clean = String(value || '').trim().toLowerCase();
+  if (clean === 'admin') return 'admin';
+  if (clean === 'hr') return 'hr';
+  return 'technical';
+}
+
 function signSessionToken(user) {
   const payloadObj = {
     id: String(user.id),
     email: String(user.email || '').toLowerCase(),
-    role: user.role === 'admin' ? 'admin' : 'technical',
+    role: normalizeRole(user.role),
     iat: Date.now(),
     exp: Date.now() + SESSION_TTL_MS,
   };
@@ -578,7 +585,7 @@ const authHandler = async (req, res) => {
   if (action === 'add-user') {
     const fullName = (body.full_name || body.fullName || query.full_name || query.fullName || '').trim();
     const department = (body.department || query.department || 'Engineering & IT').trim();
-    const role = (body.role || query.role) === 'admin' ? 'admin' : 'technical';
+    const role = normalizeRole(body.role || query.role);
 
     if (!email || !fullName) {
       return res.status(400).json({ success: false, error: 'Email and full name are required.' });
@@ -677,12 +684,12 @@ const authHandler = async (req, res) => {
           continue;
         }
 
-        if (rawRole && rawRole !== 'admin' && rawRole !== 'technical') {
+        if (rawRole && rawRole !== 'admin' && rawRole !== 'hr' && rawRole !== 'technical') {
           failed.push({ email: cleanEmail, full_name: fullName, error: `Invalid role "${rawRole}".` });
           continue;
         }
 
-        const role = rawRole === 'admin' ? 'admin' : 'technical';
+        const role = normalizeRole(rawRole);
 
         if (existingEmailSet.has(cleanEmail) || seenBatchEmails.has(cleanEmail)) {
           skipped.push({ email: cleanEmail, full_name: fullName, reason: 'Already exists.' });
@@ -752,7 +759,7 @@ const authHandler = async (req, res) => {
   // 5. ADMIN PORTAL: UPDATE USER ROLE
   // -------------------------------------------------------------
   if (action === 'update-user-role') {
-    const role = (body.role || query.role) === 'admin' ? 'admin' : 'technical';
+    const role = normalizeRole(body.role || query.role);
     if (!email) {
       return res.status(400).json({ success: false, error: 'Email is required.' });
     }
@@ -790,7 +797,7 @@ const authHandler = async (req, res) => {
   if (action === 'update-user') {
     const fullName = (body.full_name || body.fullName || '').trim();
     const department = (body.department || 'Engineering & IT').trim() || 'Engineering & IT';
-    const role = body.role === 'admin' ? 'admin' : 'technical';
+    const role = normalizeRole(body.role);
 
     if (!email || !fullName) {
       return res.status(400).json({ success: false, error: 'Email and full name are required.' });
@@ -1366,6 +1373,69 @@ const quotaHandler = async (req, res) => {
 
 app.all('/api/quota', quotaHandler);
 app.all('/api/quota.php', quotaHandler);
+
+// -----------------------------------------------------------------------------
+// JIRA LIVE TICKET STATUSES (Admin & HR Only)
+// -----------------------------------------------------------------------------
+app.get('/api/jira/statuses', async (req, res) => {
+  const session = verifySessionToken(req);
+  if (!session) {
+    return res.status(401).json({ success: false, error: 'Authentication required.' });
+  }
+  if (session.role !== 'admin' && session.role !== 'hr') {
+    return res.status(403).json({ success: false, error: 'Admin or HR access required.' });
+  }
+
+  const rawKeys = String(req.query.keys || '').trim();
+  const keys = rawKeys
+    .split(',')
+    .map((k) => k.trim().toUpperCase())
+    .filter((k) => /^[A-Z][A-Z0-9]+-\d+$/.test(k))
+    .slice(0, 100);
+
+  if (keys.length === 0) {
+    return res.json({ success: true, configured: Boolean(process.env.JIRA_EMAIL && process.env.JIRA_API_TOKEN), statuses: {} });
+  }
+
+  const jiraBaseUrl = String(process.env.JIRA_BASE_URL || 'https://ram25tgh.atlassian.net').replace(/\/+$/, '');
+  const jiraEmail = String(process.env.JIRA_EMAIL || '').trim();
+  const jiraToken = String(process.env.JIRA_API_TOKEN || '').trim();
+
+  if (!jiraEmail || !jiraToken) {
+    return res.json({ success: true, configured: false, statuses: {} });
+  }
+
+  try {
+    const authHeader = `Basic ${Buffer.from(`${jiraEmail}:${jiraToken}`).toString('base64')}`;
+    const jql = `key in (${keys.join(',')})`;
+    const jiraUrl = `${jiraBaseUrl}/rest/api/3/search/jql?jql=${encodeURIComponent(jql)}&fields=status&maxResults=${keys.length}`;
+    const upstream = await fetch(jiraUrl, {
+      method: 'GET',
+      headers: {
+        Authorization: authHeader,
+        Accept: 'application/json',
+      },
+    });
+
+    if (!upstream.ok) {
+      return res.json({ success: false, configured: true, statuses: {}, error: `Jira API returned HTTP ${upstream.status}` });
+    }
+
+    const data = await upstream.json();
+    const statuses = {};
+    for (const issue of data.issues || []) {
+      if (issue?.key && issue?.fields?.status) {
+        statuses[issue.key] = {
+          name: issue.fields.status.name || 'Open',
+          category: issue.fields.status.statusCategory?.key || 'new',
+        };
+      }
+    }
+    return res.json({ success: true, configured: true, statuses });
+  } catch (err) {
+    return res.json({ success: false, configured: true, statuses: {}, error: err.message });
+  }
+});
 
 // -----------------------------------------------------------------------------
 // N8N CORS PROXY (Enables seamless queries to n8n webhook without browser CORS)

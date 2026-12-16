@@ -212,4 +212,57 @@ test.describe('HR Agent UI - E2E Functionality & Security Tests', () => {
     expect(cfgJson.config?.resets?.['sai.kumar@techygeekhub.com']).toBeTruthy();
     expect(cfgJson.config?.resets?.['anil.kumar@techygeekhub.com']).toBeUndefined();
   });
+
+  test('RBAC & Functionality: HR role sees org analytics + JIRA Tickets tab, but NOT Admin Portal or Employee Token Consumption', async ({ page, request }) => {
+    await loginWithOtp(page, 'admin@techygeekhub.com');
+
+    // Admin sees JIRA Tickets tab
+    const jiraTabBtn = page.getByRole('button', { name: /JIRA Tickets/i });
+    await expect(jiraTabBtn).toBeVisible();
+    await jiraTabBtn.click();
+    await expect(page.getByText('JIRA Escalation Tickets')).toBeVisible();
+
+    const adminToken = await page.evaluate(() => {
+      const raw = localStorage.getItem('tgh_hostinger_user_session');
+      return raw ? JSON.parse(raw).token : '';
+    });
+
+    // Provision an HR user
+    const hrEmail = `e2e.hr.${Date.now()}@techygeekhub.com`;
+    const addRes = await request.post('/api/auth.php?action=add-user', {
+      headers: { Authorization: `Bearer ${adminToken}` },
+      data: { full_name: 'E2E HR Specialist', email: hrEmail, department: 'Human Resources', role: 'hr' },
+    });
+    expect(addRes.ok()).toBeTruthy();
+    const addJson = await addRes.json();
+    expect(addJson.user?.role).toBe('hr');
+
+    // Sign out and log in as the HR user
+    await page.getByRole('button', { name: /Sign Out/i }).click();
+    await loginWithOtp(page, hrEmail);
+
+    // HR sees org-wide Analytics & JIRA Tickets tab, but NOT Admin Portal or Employee Token Consumption
+    await expect(page.getByText('HR', { exact: true }).first()).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Admin Portal', exact: true })).toHaveCount(0);
+    await expect(page.getByText(/Employee Token Consumption/i)).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /JIRA Tickets/i })).toBeVisible();
+    await page.getByRole('button', { name: /JIRA Tickets/i }).click();
+    await expect(page.getByText('JIRA Escalation Tickets')).toBeVisible();
+
+    // HR token must still be rejected (403) on Admin-only APIs
+    const hrToken = await page.evaluate(() => {
+      const raw = localStorage.getItem('tgh_hostinger_user_session');
+      return raw ? JSON.parse(raw).token : '';
+    });
+    const listRes = await request.get('/api/auth.php?action=list-users', {
+      headers: { Authorization: `Bearer ${hrToken}` },
+    });
+    expect(listRes.status()).toBe(403);
+
+    // Cleanup HR test user
+    await request.post('/api/auth.php?action=delete-user', {
+      headers: { Authorization: `Bearer ${adminToken}` },
+      data: { email: hrEmail },
+    });
+  });
 });

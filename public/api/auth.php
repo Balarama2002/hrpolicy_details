@@ -74,11 +74,18 @@ function getAuthSecret() {
     return $generated;
 }
 
+function normalizeRole($role) {
+    $clean = strtolower(trim((string)($role ?? '')));
+    if ($clean === 'admin') return 'admin';
+    if ($clean === 'hr') return 'hr';
+    return 'technical';
+}
+
 function generateToken($userId, $email, $role = 'technical') {
     $payload = base64_encode(json_encode([
         'id'    => (string)$userId,
         'email' => strtolower(trim((string)$email)),
-        'role'  => $role === 'admin' ? 'admin' : 'technical',
+        'role'  => normalizeRole($role),
         'iat'   => time(),
         'exp'   => time() + 86400,
     ]));
@@ -513,7 +520,7 @@ if ($action === 'add-user') {
     $email      = strtolower(trim($inputData['email'] ?? ''));
     $fullName   = trim($inputData['full_name'] ?? ($inputData['fullName'] ?? ''));
     $department = trim($inputData['department'] ?? 'Engineering & IT');
-    $role       = ($inputData['role'] ?? '') === 'admin' ? 'admin' : 'technical';
+    $role       = normalizeRole($inputData['role'] ?? '');
 
     if (empty($email) || empty($fullName)) {
         http_response_code(400);
@@ -633,12 +640,12 @@ if ($action === 'bulk-add-users') {
             continue;
         }
 
-        if ($rawRole !== '' && $rawRole !== 'admin' && $rawRole !== 'technical') {
+        if ($rawRole !== '' && $rawRole !== 'admin' && $rawRole !== 'hr' && $rawRole !== 'technical') {
             $failed[] = ['email' => $email, 'full_name' => $fullName, 'error' => "Invalid role '{$rawRole}'."];
             continue;
         }
 
-        $role = $rawRole === 'admin' ? 'admin' : 'technical';
+        $role = normalizeRole($rawRole);
 
         if (isset($existingEmails[$email]) || isset($seenBatch[$email])) {
             $skipped[] = ['email' => $email, 'full_name' => $fullName, 'reason' => 'Already exists.'];
@@ -751,7 +758,7 @@ if ($action === 'update-user') {
     $fullName   = trim($inputData['full_name'] ?? ($inputData['fullName'] ?? ''));
     $department = trim($inputData['department'] ?? 'Engineering & IT');
     if ($department === '') $department = 'Engineering & IT';
-    $role       = ($inputData['role'] ?? '') === 'admin' ? 'admin' : 'technical';
+    $role       = normalizeRole($inputData['role'] ?? '');
     $userRecord = null;
 
     if ($email === '' || $fullName === '') {
