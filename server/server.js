@@ -1233,12 +1233,22 @@ const quotaHandler = async (req, res) => {
         return res.status(400).json({ allowed: true, error: 'User identifier required (pass ?user=name or ?email=email)' });
       }
 
-      // Fetch live audit logs from n8n webhook
+      // Fetch live audit logs from n8n webhook (with Basic Auth header when configured)
       let logs = [];
       try {
-        const feedRes = await fetch('https://n8n.srv1901759.hstgr.cloud/webhook/hr-agent-analytics-live');
-        if (feedRes.ok) logs = await feedRes.json();
-      } catch (e) {}
+        const feedUrl = process.env.N8N_WEBHOOK_URL || 'https://n8n.srv1901759.hstgr.cloud/webhook/hr-agent-analytics-live';
+        const basicAuth = getN8nWebhookBasicAuthHeader();
+        const feedHeaders = { Accept: 'application/json' };
+        if (basicAuth) feedHeaders.Authorization = basicAuth;
+        const feedRes = await fetch(feedUrl, { headers: feedHeaders });
+        if (feedRes.ok) {
+          logs = await feedRes.json();
+        } else {
+          console.warn(`[Quota Check] Analytics feed returned HTTP ${feedRes.status}`);
+        }
+      } catch (e) {
+        console.warn('[Quota Check] Failed to fetch analytics feed:', e.message);
+      }
 
       const targetName = userParam.toLowerCase();
       const targetEmail = emailParam.toLowerCase();
