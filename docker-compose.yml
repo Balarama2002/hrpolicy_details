@@ -54,6 +54,10 @@ services:
       N8N_WEBHOOK_URL: "https://n8n.srv1901759.hstgr.cloud/webhook/hr-agent-analytics-live"
       N8N_WEBHOOK_BASIC_USER: ${N8N_WEBHOOK_BASIC_USER:-}
       N8N_WEBHOOK_BASIC_PASS: ${N8N_WEBHOOK_BASIC_PASS:-}
+      AZURE_TENANT_ID: ${AZURE_TENANT_ID:-}
+      AZURE_CLIENT_ID: ${AZURE_CLIENT_ID:-}
+      AZURE_CLIENT_SECRET: ${AZURE_CLIENT_SECRET:-}
+      AZURE_REDIRECT_URI: ${AZURE_REDIRECT_URI:-https://hr-agent.srv1901759.hstgr.cloud/api/auth/microsoft/callback}
     ports:
       # Map to desired VPS host port (default: 3000)
       - "${APP_PORT:-3000}:3000"

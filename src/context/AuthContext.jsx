@@ -14,6 +14,7 @@ export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [session, setSession] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [authError, setAuthError] = useState('');
   const [authProvider, setAuthProvider] = useState('hostinger');
   const [dbStatus, setDbStatus] = useState({
     connected: true,
@@ -42,32 +43,60 @@ export function AuthProvider({ children }) {
     }
   }, []);
 
-  // Initialize session on mount
+  // Initialize session on mount (handles Microsoft SSO callback #sso_token=... & ?auth_error=...)
   useEffect(() => {
     const initAuth = async () => {
       setIsLoading(true);
 
+      // 0. Check for Microsoft SSO error or token in URL
+      if (typeof window !== 'undefined') {
+        const searchParams = new URLSearchParams(window.location.search);
+        const urlErr = searchParams.get('auth_error');
+        if (urlErr) {
+          setAuthError(urlErr);
+          searchParams.delete('auth_error');
+          const cleanSearch = searchParams.toString();
+          window.history.replaceState(null, '', `${window.location.pathname}${cleanSearch ? '?' + cleanSearch : ''}${window.location.hash}`);
+        }
+
+        const hash = window.location.hash || '';
+        if (hash.includes('sso_token=')) {
+          const hashParams = new URLSearchParams(hash.replace(/^#/, ''));
+          const ssoToken = hashParams.get('sso_token');
+          window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+          if (ssoToken) {
+            hostingerAuthService.setSession({}, ssoToken);
+          }
+        }
+      }
+
       // 1. Check & server-verify cached session (prevents client-side localStorage role tampering)
       const cached = hostingerAuthService.getSession();
-      if (cached && cached.user && cached.token) {
+      if (cached && cached.token) {
         try {
           const verified = await hostingerAuthService.verifySession();
           const u = verified?.user || cached.user;
-          const formatted = {
-            ...u,
-            role: u.role || 'technical',
-            user_metadata: {
-              full_name: u.full_name || u.name || '',
-              department: u.department || 'Engineering & IT',
-            },
-          };
-          setUser(formatted);
-          setSession({ user: formatted, token: cached.token });
+          if (u && u.email) {
+            const formatted = {
+              ...u,
+              role: u.role || 'technical',
+              user_metadata: {
+                full_name: u.full_name || u.name || '',
+                department: u.department || 'Engineering & IT',
+              },
+            };
+            hostingerAuthService.setSession(formatted, cached.token);
+            setUser(formatted);
+            setSession({ user: formatted, token: cached.token });
+          } else {
+            hostingerAuthService.clearSession();
+          }
         } catch (err) {
           // Invalid/expired/forged token -> force clean re-authentication
           hostingerAuthService.clearSession();
           setUser(null);
           setSession(null);
+          if (err?.message) setAuthError(err.message);
         }
       } else if (cached && !cached.token) {
         hostingerAuthService.clearSession();
@@ -81,6 +110,11 @@ export function AuthProvider({ children }) {
 
     initAuth();
   }, [checkDatabaseStatus]);
+
+  const signInWithMicrosoft = useCallback(() => {
+    setAuthError('');
+    window.location.href = '/api/auth/microsoft/login';
+  }, []);
 
   // Request 6-digit OTP
   const sendOtp = useCallback(async (emailOrUsername) => {
@@ -188,6 +222,9 @@ export function AuthProvider({ children }) {
     canViewOrgAnalytics: user?.role === 'admin' || user?.role === 'hr',
     canViewJiraTickets: user?.role === 'admin' || user?.role === 'hr',
     isLoading,
+    authError,
+    clearAuthError: () => setAuthError(''),
+    signInWithMicrosoft,
     authProvider,
     setAuthProvider,
     dbStatus,

@@ -8,151 +8,14 @@ import { useAuth } from '../../context/AuthContext';
 import { validateCompanyEmail } from '../../utils/validation';
 
 export default function AuthPage({ theme = 'dark', onToggleTheme }) {
-  const { sendOtp, verifyOtp } = useAuth();
-  const [step, setStep] = useState('email'); // 'email' | 'otp'
-  const [identifier, setIdentifier] = useState('');
-  const [sentEmail, setSentEmail] = useState('');
-  const [devOtpCode, setDevOtpCode] = useState('');
-  const [otpDigits, setOtpDigits] = useState(['', '', '', '', '', '']);
-  const [isLoading, setIsLoading] = useState(false);
-  const [errorMessage, setErrorMessage] = useState('');
-  const [successNotice, setSuccessNotice] = useState('');
-  const [resendCountdown, setResendCountdown] = useState(0);
-
-  const otpInputRefs = useRef([]);
+  const { signInWithMicrosoft, authError, clearAuthError } = useAuth();
+  const [isRedirecting, setIsRedirecting] = useState(false);
   const isDark = theme === 'dark';
 
-  // Timer countdown for OTP resend
-  useEffect(() => {
-    let timer;
-    if (resendCountdown > 0) {
-      timer = setTimeout(() => setResendCountdown(resendCountdown - 1), 1000);
-    }
-    return () => clearTimeout(timer);
-  }, [resendCountdown]);
-
-  // Step 1: Request OTP
-  const handleRequestOtp = async (e) => {
-    e.preventDefault();
-    setErrorMessage('');
-    setSuccessNotice('');
-
-    let clean = identifier.trim().toLowerCase();
-    if (!clean) {
-      setErrorMessage('Please enter your corporate username or email.');
-      return;
-    }
-
-    if (!clean.includes('@')) {
-      clean = `${clean}@techygeekhub.com`;
-    }
-
-    const domainErr = validateCompanyEmail(clean);
-    if (domainErr) {
-      setErrorMessage(domainErr);
-      return;
-    }
-
-    setIsLoading(true);
-    try {
-      const res = await sendOtp(clean);
-      setSentEmail(res.email || clean);
-      if (res.dev_otp) {
-        setDevOtpCode(res.dev_otp);
-      } else {
-        setDevOtpCode('');
-      }
-      setStep('otp');
-      setResendCountdown(60);
-      setSuccessNotice(`✓ Verification code dispatched to ${res.email || clean}`);
-      setTimeout(() => {
-        otpInputRefs.current[0]?.focus();
-      }, 100);
-    } catch (err) {
-      setErrorMessage(err.message || 'Failed to dispatch verification code.');
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  // Step 2: Handle 6-Digit OTP inputs
-  const handleOtpChange = (index, value) => {
-    // Only accept numeric digit
-    const cleaned = value.replace(/[^0-9]/g, '');
-    const newDigits = [...otpDigits];
-
-    if (cleaned.length > 1) {
-      // Pasted multi-digit string
-      const pasted = cleaned.slice(0, 6).split('');
-      pasted.forEach((char, i) => {
-        if (index + i < 6) newDigits[index + i] = char;
-      });
-      setOtpDigits(newDigits);
-      const nextFocus = Math.min(index + pasted.length, 5);
-      otpInputRefs.current[nextFocus]?.focus();
-      return;
-    }
-
-    newDigits[index] = cleaned;
-    setOtpDigits(newDigits);
-
-    if (cleaned && index < 5) {
-      otpInputRefs.current[index + 1]?.focus();
-    }
-  };
-
-  const handleKeyDown = (index, e) => {
-    if (e.key === 'Backspace' && !otpDigits[index] && index > 0) {
-      otpInputRefs.current[index - 1]?.focus();
-    }
-  };
-
-  // Step 2: Verify OTP
-  const handleVerifyOtp = async (e) => {
-    e?.preventDefault();
-    setErrorMessage('');
-
-    const fullOtp = otpDigits.join('');
-    if (fullOtp.length !== 6) {
-      setErrorMessage('Please enter all 6 digits of your verification code.');
-      return;
-    }
-
-    setIsLoading(true);
-    try {
-      await verifyOtp(sentEmail, fullOtp);
-    } catch (err) {
-      setErrorMessage(err.message || 'Invalid or expired OTP code.');
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  // Auto-submit when all 6 digits are typed
-  useEffect(() => {
-    if (otpDigits.every(d => d !== '') && step === 'otp') {
-      handleVerifyOtp();
-    }
-  }, [otpDigits, step]);
-
-  const handleResend = async () => {
-    if (resendCountdown > 0) return;
-    setErrorMessage('');
-    setIsLoading(true);
-    try {
-      const res = await sendOtp(sentEmail);
-      if (res.dev_otp) {
-        setDevOtpCode(res.dev_otp);
-      }
-      setSuccessNotice(`✓ New 6-digit code dispatched to ${sentEmail}`);
-      setResendCountdown(60);
-      setOtpDigits(['', '', '', '', '', '']);
-      otpInputRefs.current[0]?.focus();
-    } catch (err) {
-      setErrorMessage(err.message || 'Failed to resend OTP.');
-    } finally {
-      setIsLoading(false);
-    }
+  const handleMicrosoftLogin = () => {
+    clearAuthError?.();
+    setIsRedirecting(true);
+    signInWithMicrosoft();
   };
 
   return (
@@ -236,8 +99,8 @@ export default function AuthPage({ theme = 'dark', onToggleTheme }) {
                 <span className="text-[11px] font-medium text-slate-400">Authentication</span>
                 <KeyRound className="w-3.5 h-3.5 text-indigo-400" />
               </div>
-              <div className="text-lg font-bold text-white tracking-tight">6-Digit Email OTP</div>
-              <p className="text-[10px] text-emerald-400 font-medium">Passwordless security</p>
+              <div className="text-lg font-bold text-white tracking-tight">Microsoft Outlook SSO</div>
+              <p className="text-[10px] text-emerald-400 font-medium">Entra ID + DB Verified</p>
             </div>
           </div>
         </div>
@@ -297,200 +160,69 @@ export default function AuthPage({ theme = 'dark', onToggleTheme }) {
               TGH HR Agent Analytics
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              Sign in with your 6-digit corporate OTP
+              Sign in with your Microsoft Outlook account
             </p>
           </div>
 
           {/* Alerts */}
-          {errorMessage && (
+          {authError && (
             <div className="mb-6 p-4 rounded-2xl bg-rose-500/10 border border-rose-500/20 flex items-start gap-3 text-rose-600 dark:text-rose-400 text-xs animate-fadeIn">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <div className="flex-1 font-medium leading-relaxed">{errorMessage}</div>
+              <div className="flex-1 font-medium leading-relaxed">{authError}</div>
             </div>
           )}
 
-          {successNotice && (
-            <div className="mb-6 p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex items-start gap-3 text-emerald-600 dark:text-emerald-400 text-xs animate-fadeIn">
-              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-              <div className="flex-1 font-medium leading-relaxed">{successNotice}</div>
+          {/* MICROSOFT OUTLOOK SSO LOGIN */}
+          <div className="space-y-6 animate-fadeIn">
+            <div>
+              <div className="w-12 h-12 rounded-2xl bg-blue-500/10 dark:bg-blue-500/20 border border-blue-500/30 flex items-center justify-center text-blue-600 dark:text-blue-400 mb-4 shadow-sm">
+                <ShieldCheck className="w-6 h-6" />
+              </div>
+              <h3 className="text-2xl font-black text-slate-900 dark:text-white tracking-tight">
+                Sign In to Analytics
+              </h3>
+              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1.5 leading-relaxed">
+                Sign in directly with your corporate Microsoft Outlook account. Your account is verified against Microsoft Entra ID and the HR Agent user directory.
+              </p>
             </div>
-          )}
 
-          {step === 'email' ? (
-            /* STEP 1: ENTER USERNAME / EMAIL (NO CREATE ACCOUNT) */
-            <form onSubmit={handleRequestOtp} className="space-y-6 animate-fadeIn">
-              <div>
-                <div className="w-12 h-12 rounded-2xl bg-blue-500/10 dark:bg-blue-500/20 border border-blue-500/30 flex items-center justify-center text-blue-600 dark:text-blue-400 mb-4 shadow-sm">
-                  <Mail className="w-6 h-6" />
+            <div className="p-3.5 rounded-2xl bg-blue-50/60 dark:bg-slate-800/50 border border-blue-200/80 dark:border-slate-700/80 text-xs text-slate-600 dark:text-slate-300 flex items-start gap-3">
+              <ShieldCheck className="w-5 h-5 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <div className="font-bold text-blue-600 dark:text-blue-400">
+                  Admin-Provisioned Outlook Accounts Only
                 </div>
-                <h3 className="text-2xl font-black text-slate-900 dark:text-white tracking-tight">
-                  Sign In to Analytics
-                </h3>
-                <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1.5 leading-relaxed">
-                  Enter your corporate username or work email. We will send a secure 6-digit one-time code to authenticate your session.
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  Only <strong>@techygeekhub.com</strong> Outlook accounts provisioned by an Administrator in the Admin Portal can access the dashboard.
                 </p>
               </div>
+            </div>
 
-              <div className="p-3.5 rounded-2xl bg-blue-50/60 dark:bg-slate-800/50 border border-blue-200/80 dark:border-slate-700/80 text-xs text-slate-600 dark:text-slate-300 flex items-start gap-3">
-                <ShieldCheck className="w-5 h-5 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
-                <div className="space-y-0.5">
-                  <div className="font-bold text-blue-600 dark:text-blue-400">
-                    Admin-Provisioned Accounts Only
-                  </div>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                    Public signups are disabled. Accounts must be provisioned by an Administrator in the Admin Portal.
-                  </p>
-                </div>
-
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-2">
-                  Username or Corporate Email
-                </label>
-                <div className="relative">
-                  <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none text-slate-400">
-                    <Mail className="w-4 h-4" />
-                  </div>
-                  <input
-                    type="text"
-                    required
-                    autoFocus
-                    placeholder="e.g. cbala@techygeekhub.com or cbala"
-                    value={identifier}
-                    onChange={(e) => setIdentifier(e.target.value)}
-                    className="w-full pl-11 pr-4 py-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white text-sm placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 transition-all font-sans"
-                  />
-                </div>
-                <p className="text-[11px] text-slate-400 mt-1.5">
-                  Authorized domain: <strong>@techygeekhub.com</strong>
-                </p>
-              </div>
-
-              <button
-                type="submit"
-                disabled={isLoading || !identifier.trim()}
-                className="w-full py-3.5 px-6 rounded-2xl text-xs sm:text-sm font-bold text-white bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 active:scale-[0.99] transition-all shadow-lg shadow-blue-500/25 flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
-              >
-                {isLoading ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Verifying Account...</span>
-                  </>
-                ) : (
-                  <>
-                    <span>Send 6-Digit OTP</span>
-                    <ArrowRight className="w-4 h-4" />
-                  </>
-                )}
-              </button>
-            </form>
-          ) : (
-            /* STEP 2: ENTER 6-DIGIT OTP */
-            <form onSubmit={handleVerifyOtp} className="space-y-6 animate-fadeIn">
-              <div>
-                <button
-                  type="button"
-                  onClick={() => { setStep('email'); setErrorMessage(''); setSuccessNotice(''); }}
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white transition-colors cursor-pointer mb-3"
-                >
-                  <ArrowLeft className="w-4 h-4" />
-                  <span>Change Username</span>
-                </button>
-                
-                <h3 className="text-2xl font-black text-slate-900 dark:text-white tracking-tight">
-                  Enter 6-Digit Code
-                </h3>
-                <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1.5 leading-relaxed">
-                  We sent a 6-digit verification code to:
-                </p>
-                <div className="inline-block mt-1 px-3 py-1 rounded-xl bg-blue-500/10 border border-blue-500/20 text-xs font-bold text-blue-600 dark:text-blue-400 font-mono">
-                  {sentEmail}
-                </div>
-
-              </div>
-
-              {/* 6 Digit Input Boxes */}
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-3 text-center">
-                  Verification Code
-                </label>
-                <div className="flex items-center justify-center gap-2 sm:gap-3">
-                  {otpDigits.map((digit, idx) => (
-                    <input
-                      key={idx}
-                      ref={(el) => (otpInputRefs.current[idx] = el)}
-                      type="text"
-                      inputMode="numeric"
-                      maxLength={1}
-                      value={digit}
-                      onChange={(e) => handleOtpChange(idx, e.target.value)}
-                      onKeyDown={(e) => handleKeyDown(idx, e)}
-                      className="w-12 h-14 sm:w-14 sm:h-16 rounded-2xl bg-slate-50 dark:bg-slate-950/70 border-2 border-slate-200 dark:border-slate-800 text-center font-mono text-xl sm:text-2xl font-black text-slate-900 dark:text-white focus:outline-none focus:border-blue-500 focus:ring-4 focus:ring-blue-500/20 transition-all"
-                    />
-                  ))}
-                </div>
-
-                {/* Local Dev OTP Notice if SMTP is not configured */}
-                {devOtpCode && (
-                  <div className="mt-4 p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs animate-fadeIn">
-                    <div className="flex items-center justify-between font-semibold mb-1">
-                      <span className="flex items-center gap-1.5 text-amber-200">
-                        <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-                        Dev OTP Code (Local Testing):
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setOtpDigits(devOtpCode.split(''));
-                        }}
-                        className="px-2 py-0.5 text-[11px] font-bold bg-amber-500 hover:bg-amber-400 text-slate-900 rounded-lg shadow-sm transition cursor-pointer"
-                      >
-                        Auto-Fill Code
-                      </button>
-                    </div>
-                    <div className="flex items-center justify-between text-[11px] text-amber-200/80 mt-1">
-                      <span>Active Code: <strong className="font-mono text-sm tracking-widest text-amber-100 font-black">{devOtpCode}</strong></span>
-                      <span className="text-[10px] text-amber-300/60">(Valid 10 mins)</span>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Verify Button */}
-              <button
-                type="submit"
-                disabled={isLoading || otpDigits.some(d => d === '')}
-                className="w-full py-3.5 px-6 rounded-2xl text-xs sm:text-sm font-bold text-white bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 active:scale-[0.99] transition-all shadow-lg shadow-blue-500/25 flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
-              >
-                {isLoading ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Verifying Code...</span>
-                  </>
-                ) : (
-                  <>
-                    <span>Verify & Sign In</span>
-                    <ArrowRight className="w-4 h-4" />
-                  </>
-                )}
-              </button>
-
-              {/* Resend Link */}
-              <div className="text-center pt-2">
-                <button
-                  type="button"
-                  disabled={resendCountdown > 0 || isLoading}
-                  onClick={handleResend}
-                  className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-50 disabled:no-underline cursor-pointer"
-                >
-                  {resendCountdown > 0 
-                    ? `Resend code in ${resendCountdown}s` 
-                    : "Didn't receive the code? Resend OTP"}
-                </button>
-              </div>
-            </form>
-          )}
+            <button
+              type="button"
+              onClick={handleMicrosoftLogin}
+              disabled={isRedirecting}
+              className="w-full py-3.5 px-6 rounded-2xl text-xs sm:text-sm font-bold text-white bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 active:scale-[0.99] transition-all shadow-lg shadow-blue-500/25 flex items-center justify-center gap-3 disabled:opacity-50 cursor-pointer"
+            >
+              {isRedirecting ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Redirecting to Microsoft...</span>
+                </>
+              ) : (
+                <>
+                  <svg className="w-4 h-4 shrink-0" viewBox="0 0 21 21" aria-hidden="true">
+                    <rect x="1" y="1" width="9" height="9" fill="#f25022" />
+                    <rect x="11" y="1" width="9" height="9" fill="#7fba00" />
+                    <rect x="1" y="11" width="9" height="9" fill="#00a4ef" />
+                    <rect x="11" y="11" width="9" height="9" fill="#ffb900" />
+                  </svg>
+                  <span>Sign in with Microsoft (Outlook)</span>
+                  <ArrowRight className="w-4 h-4" />
+                </>
+              )}
+            </button>
+          </div>
 
         </div>
 

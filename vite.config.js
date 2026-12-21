@@ -161,6 +161,46 @@ function devApiPlugin() {
         }
 
         // Hostinger Auth endpoint
+        if (urlObj.pathname === '/api/auth/microsoft/login') {
+          const mockEmail = String(urlObj.searchParams.get('mock_email') || '').trim().toLowerCase();
+          const tenantId = String(process.env.AZURE_TENANT_ID || '').trim();
+          const clientId = String(process.env.AZURE_CLIENT_ID || '').trim();
+          if (mockEmail || !tenantId || !clientId) {
+            const emailToCheck = mockEmail || 'admin@techygeekhub.com';
+            if (!emailToCheck.endsWith('@techygeekhub.com')) {
+              res.statusCode = 302;
+              res.setHeader('Location', '/?auth_error=' + encodeURIComponent('Access restricted: Only official @techygeekhub.com Outlook accounts are allowed.'));
+              res.end();
+              return;
+            }
+            const user = devUsers.get(emailToCheck);
+            if (!user) {
+              res.statusCode = 302;
+              res.setHeader('Location', '/?auth_error=' + encodeURIComponent(`Access Denied: Your Outlook account (${emailToCheck}) is valid, but not provisioned in the HR Agent directory.`));
+              res.end();
+              return;
+            }
+            const token = signDevToken(user);
+            res.statusCode = 302;
+            res.setHeader('Location', `/#sso_token=${encodeURIComponent(token)}`);
+            res.end();
+            return;
+          }
+          const redirectUri = String(process.env.AZURE_REDIRECT_URI || `http://${req.headers.host}/api/auth/microsoft/callback`).trim();
+          const params = new URLSearchParams({
+            client_id: clientId,
+            response_type: 'code',
+            redirect_uri: redirectUri,
+            response_mode: 'query',
+            scope: 'openid profile email User.Read',
+            prompt: 'select_account',
+          });
+          res.statusCode = 302;
+          res.setHeader('Location', `https://login.microsoftonline.com/${encodeURIComponent(tenantId)}/oauth2/v2.0/authorize?${params.toString()}`);
+          res.end();
+          return;
+        }
+
         if (urlObj.pathname === '/api/auth.php' || urlObj.pathname === '/api/auth') {
           const action = urlObj.searchParams.get('action');
 

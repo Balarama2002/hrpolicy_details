@@ -14,6 +14,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
+app.set('trust proxy', 1);
 const PORT = process.env.PORT || 3000;
 const COMPANY_DOMAIN = process.env.COMPANY_DOMAIN || '@techygeekhub.com';
 const N8N_EMAIL_SERVICE_URL = process.env.N8N_EMAIL_SERVICE_WEBHOOK_URL || 'https://n8n.srv1901759.hstgr.cloud/webhook/email-service';
@@ -394,126 +395,13 @@ const authHandler = async (req, res) => {
     }
 
   // -------------------------------------------------------------
-  // 1. SEND 6-DIGIT OTP (Restricted to Provisioned Accounts)
+  // 1. EMAIL OTP REMOVED -> REPLACED BY MICROSOFT OUTLOOK SSO
   // -------------------------------------------------------------
-  if (action === 'send-otp') {
-    if (!email) {
-      return res.status(400).json({ success: false, error: 'Corporate email is required.' });
-    }
-
-    try {
-      const [rows] = await pool.query('SELECT id, full_name, email, role FROM user_information WHERE email = ? LIMIT 1', [email]);
-      if (rows.length === 0) {
-        return res.status(404).json({
-          success: false,
-          error: `Access Denied: Account not found for ${email}. Access is strictly restricted to employees provisioned by an Administrator in the Admin Portal.`
-        });
-      }
-
-      const user = rows[0];
-      const otp = String(Math.floor(100000 + Math.random() * 900000));
-
-      // Save OTP to DB with 10-minute expiry
-      await pool.query(
-        'UPDATE user_information SET otp_code = ?, otp_expires_at = DATE_ADD(NOW(), INTERVAL 10 MINUTE) WHERE id = ?',
-        [otp, user.id]
-      );
-
-      // Send OTP via unified n8n email-service webhook
-      const n8nWebhookBase = process.env.N8N_EMAIL_SERVICE_WEBHOOK_URL || 'https://n8n.srv1901759.hstgr.cloud/webhook/email-service';
-      const n8nWebhook = `${n8nWebhookBase}?action=send_otp&type=send_otp`;
-      try {
-        await fetch(n8nWebhook, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: 'send_otp',
-            type: 'send_otp',
-            event: 'SEND_OTP',
-            username: email,
-            email,
-            name: user.full_name,
-            fullName: user.full_name,
-            full_name: user.full_name,
-            role: user.role,
-            otp,
-            expiresInMinutes: 10,
-            timestamp: new Date().toISOString()
-          })
-        });
-        console.log(`[n8n Webhook OTP] Dispatched code to email-service for ${email}`);
-      } catch (webhookErr) {
-        // Fallback to SMTP
-        try {
-          await sendTemporaryPasswordEmail(email, otp);
-        } catch (mailErr) {
-          console.error('[SMTP OTP Error]', mailErr.message);
-        }
-      }
-
-      console.log(`[OTP] Generated 6-digit code for ${email}: ${otp}`);
-
-      return res.json({
-        success: true,
-        message: `A 6-digit verification code has been dispatched to ${email}.`,
-        email
-      });
-    } catch (err) {
-      console.error('[Auth Error Send OTP]', err);
-      return res.status(500).json({ success: false, error: 'Failed to process OTP: ' + err.message });
-    }
-  }
-
-  // -------------------------------------------------------------
-  // 2. VERIFY 6-DIGIT OTP
-  // -------------------------------------------------------------
-  if (action === 'verify-otp') {
-    const otp = (req.body.otp || '').trim();
-    if (!email || !otp) {
-      return res.status(400).json({ success: false, error: 'Email and 6-digit OTP code are required.' });
-    }
-
-    try {
-      const [rows] = await pool.query(
-        'SELECT id, email, full_name, department, role, otp_code, otp_expires_at FROM user_information WHERE email = ? LIMIT 1',
-        [email]
-      );
-
-      if (rows.length === 0) {
-        return res.status(404).json({ success: false, error: 'User account not found.' });
-      }
-
-      const user = rows[0];
-      if (!user.otp_code || user.otp_code !== otp) {
-        return res.status(400).json({ success: false, error: 'Invalid or incorrect 6-digit OTP code.' });
-      }
-
-      if (new Date() > new Date(user.otp_expires_at)) {
-        return res.status(400).json({ success: false, error: 'OTP code has expired. Please request a new code.' });
-      }
-
-      // Valid OTP: Clear OTP and update last_login
-      await pool.query('UPDATE user_information SET otp_code = NULL, otp_expires_at = NULL, last_login = NOW() WHERE id = ?', [user.id]);
-
-      const token = signSessionToken(user);
-
-      return res.json({
-        success: true,
-        message: 'Verification successful',
-        user: {
-          id: String(user.id),
-          email: user.email,
-          full_name: user.full_name,
-          department: user.department,
-          role: user.role || 'technical',
-          last_login: new Date().toISOString(),
-        },
-        token,
-      });
-    } catch (err) {
-      console.error('[Auth Error Verify OTP]', err);
-      return res.status(500).json({ success: false, error: 'Verification failed: ' + err.message });
-    }
+  if (action === 'send-otp' || action === 'verify-otp') {
+    return res.status(410).json({
+      success: false,
+      error: 'Email OTP login has been replaced by Microsoft Outlook SSO. Please use "Sign in with Microsoft".',
+    });
   }
 
   // -------------------------------------------------------------
@@ -1124,6 +1012,158 @@ const authHandler = async (req, res) => {
 // Universal route handlers for all HTTP methods (GET, POST, etc.)
 app.all('/api/auth', authHandler);
 app.all('/api/auth.php', authHandler);
+
+// -----------------------------------------------------------------------------
+// MICROSOFT ENTRA ID (OUTLOOK) SSO + MYSQL DIRECTORY VERIFICATION
+// -----------------------------------------------------------------------------
+function signOAuthState() {
+  const payload = Buffer.from(
+    JSON.stringify({
+      nonce: crypto.randomBytes(16).toString('hex'),
+      exp: Date.now() + 10 * 60 * 1000,
+    })
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifyOAuthState(state) {
+  if (!state || !String(state).includes('.')) return false;
+  const [payload, sig] = String(state).split('.');
+  if (!payload || !sig) return false;
+  const expected = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    return Boolean(parsed && parsed.exp && Date.now() <= parsed.exp);
+  } catch {
+    return false;
+  }
+}
+
+function getMicrosoftOAuthConfig(req) {
+  const tenantId = String(process.env.AZURE_TENANT_ID || '').trim();
+  const clientId = String(process.env.AZURE_CLIENT_ID || '').trim();
+  const clientSecret = String(process.env.AZURE_CLIENT_SECRET || '').trim();
+  const proto = req.headers['x-forwarded-proto'] || req.protocol || 'https';
+  const host = req.headers['x-forwarded-host'] || req.get('host');
+  const redirectUri = String(process.env.AZURE_REDIRECT_URI || `${proto}://${host}/api/auth/microsoft/callback`).trim();
+  return { tenantId, clientId, clientSecret, redirectUri };
+}
+
+function decodeJwtPayload(jwt) {
+  try {
+    const parts = String(jwt || '').split('.');
+    if (parts.length < 2) return null;
+    return JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+  } catch {
+    return null;
+  }
+}
+
+app.get('/api/auth/microsoft/login', (req, res) => {
+  const { tenantId, clientId, clientSecret, redirectUri } = getMicrosoftOAuthConfig(req);
+  if (!tenantId || !clientId || !clientSecret) {
+    return res.redirect('/?auth_error=' + encodeURIComponent('Microsoft SSO is not configured on the server (missing AZURE_TENANT_ID / AZURE_CLIENT_ID / AZURE_CLIENT_SECRET).'));
+  }
+  const state = signOAuthState();
+  const params = new URLSearchParams({
+    client_id: clientId,
+    response_type: 'code',
+    redirect_uri: redirectUri,
+    response_mode: 'query',
+    scope: 'openid profile email User.Read',
+    state,
+    prompt: 'select_account',
+  });
+  return res.redirect(`https://login.microsoftonline.com/${encodeURIComponent(tenantId)}/oauth2/v2.0/authorize?${params.toString()}`);
+});
+
+app.get('/api/auth/microsoft/callback', async (req, res) => {
+  const { error, error_description: errorDesc, code, state } = req.query || {};
+  if (error) {
+    return res.redirect('/?auth_error=' + encodeURIComponent(String(errorDesc || error)));
+  }
+  if (!code || !verifyOAuthState(state)) {
+    return res.redirect('/?auth_error=' + encodeURIComponent('Invalid or expired Microsoft login session. Please try again.'));
+  }
+  if (!pool) {
+    return res.redirect('/?auth_error=' + encodeURIComponent('Database is initializing. Please try again in a moment.'));
+  }
+
+  const { tenantId, clientId, clientSecret, redirectUri } = getMicrosoftOAuthConfig(req);
+  try {
+    const tokenRes = await fetch(`https://login.microsoftonline.com/${encodeURIComponent(tenantId)}/oauth2/v2.0/token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: clientId,
+        client_secret: clientSecret,
+        code: String(code),
+        redirect_uri: redirectUri,
+        grant_type: 'authorization_code',
+        scope: 'openid profile email User.Read',
+      }).toString(),
+    });
+
+    const tokenData = await tokenRes.json();
+    if (!tokenRes.ok || !tokenData.access_token) {
+      const msg = tokenData?.error_description || tokenData?.error || 'Failed to exchange Microsoft authorization code.';
+      return res.redirect('/?auth_error=' + encodeURIComponent(msg));
+    }
+
+    const claims = decodeJwtPayload(tokenData.id_token) || {};
+    let msEmail = String(claims.email || claims.preferred_username || claims.upn || '').trim().toLowerCase();
+
+    if (!msEmail) {
+      const meRes = await fetch('https://graph.microsoft.com/v1.0/me', {
+        headers: { Authorization: `Bearer ${tokenData.access_token}` },
+      });
+      if (meRes.ok) {
+        const me = await meRes.json();
+        msEmail = String(me.mail || me.userPrincipalName || '').trim().toLowerCase();
+      }
+    }
+
+    if (!msEmail || !isValidCompanyEmail(msEmail)) {
+      return res.redirect(
+        '/?auth_error=' +
+          encodeURIComponent(`Access restricted: Only official ${COMPANY_DOMAIN} Outlook accounts are allowed.`)
+      );
+    }
+
+    // Verify user is provisioned and active in our MySQL user_information table
+    const [rows] = await pool.query(
+      'SELECT id, email, full_name, department, role, is_active FROM user_information WHERE LOWER(email) = ? LIMIT 1',
+      [msEmail]
+    );
+
+    if (rows.length === 0) {
+      return res.redirect(
+        '/?auth_error=' +
+          encodeURIComponent(
+            `Access Denied: Your Outlook account (${msEmail}) is valid, but not provisioned in the HR Agent directory. Please contact your Administrator.`
+          )
+      );
+    }
+
+    const dbUser = rows[0];
+    if (dbUser.is_active === 0) {
+      return res.redirect(
+        '/?auth_error=' + encodeURIComponent('Access Denied: Your account is currently disabled. Please contact an Administrator.')
+      );
+    }
+
+    await pool.query('UPDATE user_information SET last_login = NOW() WHERE id = ?', [dbUser.id]);
+    const sessionToken = signSessionToken(dbUser);
+    return res.redirect(`/#sso_token=${encodeURIComponent(sessionToken)}`);
+  } catch (err) {
+    console.error('[Microsoft SSO Callback Error]', err);
+    return res.redirect('/?auth_error=' + encodeURIComponent('Microsoft sign-in failed: ' + err.message));
+  }
+});
 
 // -----------------------------------------------------------------------------
 // QUOTA CONTROLLER (Pre-Flight Gate for n8n & Admin Portal)

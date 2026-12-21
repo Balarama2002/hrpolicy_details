@@ -1,20 +1,7 @@
 import { test, expect, Page } from '@playwright/test';
 
 async function loginWithOtp(page: Page, email: string) {
-  await page.goto('/');
-  const emailInput = page.getByPlaceholder(/cbala@techygeekhub\.com/i);
-  await expect(emailInput).toBeVisible({ timeout: 15000 });
-  await emailInput.fill(email);
-
-  await page.getByRole('button', { name: /Send 6-Digit OTP/i }).click();
-
-  const otpBoxes = page.locator('input[inputmode="numeric"]');
-  await expect(otpBoxes).toHaveCount(6, { timeout: 15000 });
-
-  const digits = ['1', '2', '3', '4', '5', '6'];
-  for (let i = 0; i < 6; i += 1) {
-    await otpBoxes.nth(i).fill(digits[i]);
-  }
+  await page.goto(`/api/auth/microsoft/login?mock_email=${encodeURIComponent(email)}`);
 
   // Wait for dashboard navbar to appear
   await expect(page.getByRole('button', { name: /Sign Out/i }).or(page.locator('button[title="Sign Out"]'))).toBeVisible({
@@ -25,17 +12,13 @@ async function loginWithOtp(page: Page, email: string) {
 test.describe('HR Agent UI - E2E Functionality & Security Tests', () => {
   test('Security: Unauthenticated user is gated at AuthPage and cannot access Admin Portal', async ({ page }) => {
     await page.goto('/');
-    await expect(page.getByPlaceholder(/cbala@techygeekhub\.com/i)).toBeVisible();
+    await expect(page.getByRole('button', { name: /Sign in with Microsoft/i })).toBeVisible();
     await expect(page.getByRole('button', { name: /Admin Portal/i })).toHaveCount(0);
   });
 
   test('Security: Non-corporate email is blocked on UI and rejected by backend API', async ({ page, request }) => {
-    await page.goto('/');
-    const emailInput = page.getByPlaceholder(/cbala@techygeekhub\.com/i);
-    await emailInput.fill('attacker@gmail.com');
-    await page.getByRole('button', { name: /Send 6-Digit OTP/i }).click();
-
-    await expect(page.getByText(/Only official company email addresses/i)).toBeVisible();
+    await page.goto('/api/auth/microsoft/login?mock_email=attacker@gmail.com');
+    await expect(page.getByText(/Only official @techygeekhub\.com Outlook accounts/i)).toBeVisible();
 
     // Direct API check (bypassing UI) must also reject non-company email (403)
     const apiRes = await request.post('/api/auth.php?action=send-otp', {
@@ -61,20 +44,14 @@ test.describe('HR Agent UI - E2E Functionality & Security Tests', () => {
     expect(unauthResetAll.status()).toBe(401);
   });
 
-  test('Security: SQLi-like email payload and unprovisioned user cannot obtain OTP or session', async ({ request }) => {
+  test('Security: SQLi-like email payload and unprovisioned user cannot obtain session via Microsoft SSO', async ({ page, request }) => {
+    await page.goto('/api/auth/microsoft/login?mock_email=nonexistent.e2e@techygeekhub.com');
+    await expect(page.getByText(/not provisioned in the HR Agent directory/i)).toBeVisible();
+
     const sqliRes = await request.post('/api/auth.php?action=send-otp', {
       data: { email: "' OR 1=1 --@techygeekhub.com" },
     });
     expect(sqliRes.ok()).toBeFalsy();
-
-    const unknownRes = await request.post('/api/auth.php?action=verify-otp', {
-      data: { email: 'nonexistent.e2e@techygeekhub.com', otp: '123456' },
-    });
-    // Either 4xx/5xx or success: false, never a valid session
-    if (unknownRes.ok()) {
-      const json = await unknownRes.json();
-      expect(json.success).toBeFalsy();
-    }
   });
 
   test('RBAC & Tamper Resistance: Technical user cannot see Admin Portal, gets 403 on admin APIs, and localStorage role tampering is neutralized', async ({ page, request }) => {
