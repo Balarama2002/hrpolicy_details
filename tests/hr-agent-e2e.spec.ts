@@ -58,6 +58,12 @@ test.describe('HR Agent UI - E2E Functionality & Security Tests', () => {
     await loginWithOtp(page, 'demo@techygeekhub.com');
     await expect(page.getByRole('button', { name: 'Admin Portal', exact: true })).toHaveCount(0);
 
+    // Technical user CAN view their own My JIRA Tickets tab
+    const myJiraBtn = page.getByRole('button', { name: /My JIRA Tickets/i });
+    await expect(myJiraBtn).toBeVisible();
+    await myJiraBtn.click();
+    await expect(page.getByRole('heading', { name: 'My JIRA Tickets' })).toBeVisible();
+
     // Extract technical user token and verify backend rejects admin actions with 403
     const token = await page.evaluate(() => {
       const raw = localStorage.getItem('tgh_hostinger_user_session');

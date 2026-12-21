@@ -24,7 +24,7 @@ function getStatusBadgeClasses(statusName) {
   return 'bg-blue-500/10 text-blue-700 dark:text-blue-400 border-blue-500/30';
 }
 
-export default function JiraTicketsTab({ logs = [], onSelectRow, onRefreshLogs, isRefreshing = false }) {
+export default function JiraTicketsTab({ logs = [], isPersonalScope = false, onSelectRow, onRefreshLogs, isRefreshing = false }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
 
@@ -130,10 +130,12 @@ export default function JiraTicketsTab({ logs = [], onSelectRow, onRefreshLogs, 
           <div>
             <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
               <Ticket className="w-4 h-4 text-amber-500" />
-              <span>JIRA Escalation Tickets</span>
+              <span>{isPersonalScope ? 'My JIRA Tickets' : 'JIRA Escalation Tickets'}</span>
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              All JIRA tickets created via the HR Agent, creator identity, and status/comments synced from n8n.
+              {isPersonalScope
+                ? 'JIRA tickets created by you, their live status, and HR updates.'
+                : 'All JIRA tickets created via the HR Agent, creator identity, and status/comments synced from n8n.'}
             </p>
           </div>
 

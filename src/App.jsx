@@ -864,46 +864,50 @@ export default function App() {
           </div>
         )}
 
-        {/* Admin & HR Navigation Tabs: Analytics vs JIRA Tickets */}
-        {canViewJiraTickets && (
-          <div className="flex items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
-            <button
-              type="button"
-              onClick={() => setActiveView('analytics')}
-              className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-all cursor-pointer ${
-                activeView === 'analytics'
-                  ? 'bg-blue-600 text-white shadow-sm shadow-blue-500/20'
-                  : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
-              }`}
-            >
-              <BarChart3 className="w-3.5 h-3.5" />
-              <span>Analytics & LLM Consumption</span>
-            </button>
+        {/* Navigation Tabs: Analytics vs JIRA Tickets (Org-wide for Admin/HR; Personal My Tickets for Technical) */}
+        <div className="flex items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
+          <button
+            type="button"
+            onClick={() => setActiveView('analytics')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-all cursor-pointer ${
+              activeView === 'analytics'
+                ? 'bg-blue-600 text-white shadow-sm shadow-blue-500/20'
+                : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
+            }`}
+          >
+            <BarChart3 className="w-3.5 h-3.5" />
+            <span>{canViewOrgAnalytics ? 'Analytics & LLM Consumption' : 'My Analytics'}</span>
+          </button>
 
-            <button
-              type="button"
-              onClick={() => setActiveView('jira')}
-              className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-all cursor-pointer ${
-                activeView === 'jira'
-                  ? 'bg-amber-500 text-slate-950 shadow-sm shadow-amber-500/20'
-                  : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
-              }`}
-            >
-              <Ticket className="w-3.5 h-3.5" />
-              <span>JIRA Tickets</span>
-              <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-extrabold ${
-                activeView === 'jira'
-                  ? 'bg-slate-950/15 text-slate-950'
-                  : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-              }`}>
-                {logs.filter((l) => Boolean(l.jiraNumber)).length}
-              </span>
-            </button>
-          </div>
-        )}
+          <button
+            type="button"
+            onClick={() => setActiveView('jira')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-all cursor-pointer ${
+              activeView === 'jira'
+                ? 'bg-amber-500 text-slate-950 shadow-sm shadow-amber-500/20'
+                : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Ticket className="w-3.5 h-3.5" />
+            <span>{canViewOrgAnalytics ? 'JIRA Tickets' : 'My JIRA Tickets'}</span>
+            <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-extrabold ${
+              activeView === 'jira'
+                ? 'bg-slate-950/15 text-slate-950'
+                : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+            }`}>
+              {userScopedLogs.filter((l) => Boolean(l.jiraNumber)).length}
+            </span>
+          </button>
+        </div>
 
-        {canViewJiraTickets && activeView === 'jira' ? (
-          <JiraTicketsTab logs={logs} onSelectRow={setSelectedLog} onRefreshLogs={() => loadData(false)} isRefreshing={isLoading} />
+        {activeView === 'jira' ? (
+          <JiraTicketsTab
+            logs={userScopedLogs}
+            isPersonalScope={!canViewOrgAnalytics}
+            onSelectRow={setSelectedLog}
+            onRefreshLogs={() => loadData(false)}
+            isRefreshing={isLoading}
+          />
         ) : (
           <>
         {/* Top Controls: Time Presets & Calendar Date Range Picker */}
