@@ -40,7 +40,7 @@ export default function Navbar({
             <div>
               <div className="flex items-center gap-2">
                 <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white tracking-tight">
-                  TGH HR Agent Analytics
+                  HR Companion
                 </h1>
                 {isAdmin ? (
                   <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-purple-500/15 text-purple-600 dark:text-purple-400 border border-purple-500/30">
