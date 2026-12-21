@@ -63,17 +63,19 @@ export default function Navbar({
           </div>
 
           {/* Right: Actions, Theme Toggle, Admin Portal, User Profile */}
-          <div className="flex items-center gap-2 sm:gap-3">
+          <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
 
             {/* Admin Portal Button (Strictly Visible to Admin Only) */}
             {isAdmin && (
               <button
                 type="button"
                 onClick={onOpenAdminPortal}
-                className="px-3 py-1.5 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 active:scale-95 transition-all shadow-md shadow-purple-500/20 flex items-center gap-1.5 cursor-pointer"
+                className="px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 active:scale-95 transition-all shadow-md shadow-purple-500/20 flex items-center gap-1.5 cursor-pointer"
                 title="Manage users, access permissions, and assign roles"
+                aria-label="Admin Portal"
               >
                 <Users className="w-3.5 h-3.5" />
+                <span className="sm:hidden">Admin</span>
                 <span className="hidden sm:inline">Admin Portal</span>
               </button>
             )}

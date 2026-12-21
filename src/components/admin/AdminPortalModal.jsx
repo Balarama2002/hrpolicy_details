@@ -526,7 +526,7 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
         </div>
 
         {/* Navigation Tabs */}
-        <div className="px-6 sm:px-8 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center gap-6 text-xs font-semibold">
+        <div className="px-4 sm:px-8 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center gap-4 sm:gap-6 text-xs font-semibold overflow-x-auto whitespace-nowrap">
           <button
             type="button"
             onClick={() => setActiveTab('users')}

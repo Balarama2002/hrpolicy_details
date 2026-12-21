@@ -865,7 +865,7 @@ export default function App() {
         )}
 
         {/* Navigation Tabs: Analytics vs JIRA Tickets (Org-wide for Admin/HR; Personal My Tickets for Technical) */}
-        <div className="flex items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
+        <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
           <button
             type="button"
             onClick={() => setActiveView('analytics')}

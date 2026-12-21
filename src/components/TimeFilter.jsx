@@ -162,7 +162,7 @@ export default function TimeFilter({
       <div className="flex flex-wrap items-center gap-2.5 relative" ref={popoverRef}>
         
         {/* Date Input Box & Calendar Toggle */}
-        <div className="flex items-center gap-2 bg-slate-50 dark:bg-slate-950 px-2.5 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700/80 shadow-sm">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto max-w-full bg-slate-50 dark:bg-slate-950 px-2.5 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700/80 shadow-sm">
           
           <button
             type="button"
