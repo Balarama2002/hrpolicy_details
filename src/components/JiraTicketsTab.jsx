@@ -27,6 +27,7 @@ function getStatusBadgeClasses(statusName) {
 export default function JiraTicketsTab({ logs = [], isPersonalScope = false, onSelectRow, onRefreshLogs, isRefreshing = false }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [creatorFilter, setCreatorFilter] = useState('all');
 
   const ticketRows = useMemo(() => {
     return (logs || [])
@@ -53,10 +54,15 @@ export default function JiraTicketsTab({ logs = [], isPersonalScope = false, onS
     return Array.from(new Set(ticketRows.map((t) => t.ticketStatus))).sort();
   }, [ticketRows]);
 
+  const uniqueCreators = useMemo(() => {
+    return Array.from(new Set(ticketRows.map((t) => t.createdBy))).sort((a, b) => a.localeCompare(b));
+  }, [ticketRows]);
+
   const filteredTickets = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return ticketRows.filter((t) => {
       if (statusFilter !== 'all' && t.ticketStatus !== statusFilter) return false;
+      if (creatorFilter !== 'all' && t.createdBy !== creatorFilter) return false;
       if (!q) return true;
       return (
         t.jiraKey.toLowerCase().includes(q) ||
@@ -66,19 +72,28 @@ export default function JiraTicketsTab({ logs = [], isPersonalScope = false, onS
         (t.cleanQuestion || '').toLowerCase().includes(q)
       );
     });
-  }, [ticketRows, searchQuery, statusFilter]);
+  }, [ticketRows, searchQuery, statusFilter, creatorFilter]);
 
   const summary = useMemo(() => {
-    const uniqueCreators = new Set(ticketRows.map((t) => t.createdBy.toLowerCase())).size;
-    const resolvedCount = ticketRows.filter((t) => {
+    let resolvedCount = 0;
+    let inProgressCount = 0;
+    let openCount = 0;
+
+    ticketRows.forEach((t) => {
       const s = t.ticketStatus.toLowerCase();
-      return s.includes('done') || s.includes('resolved') || s.includes('closed');
-    }).length;
-    const openCount = ticketRows.length - resolvedCount;
+      if (s.includes('done') || s.includes('resolved') || s.includes('closed')) {
+        resolvedCount += 1;
+      } else if (s.includes('progress') || s.includes('review')) {
+        inProgressCount += 1;
+      } else {
+        openCount += 1;
+      }
+    });
+
     return {
       total: ticketRows.length,
-      uniqueCreators,
       openCount,
+      inProgressCount,
       resolvedCount,
     };
   }, [ticketRows]);
@@ -86,7 +101,7 @@ export default function JiraTicketsTab({ logs = [], isPersonalScope = false, onS
   return (
     <div className="space-y-5 animate-fadeIn">
       {/* KPI Summary Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
           <div className="flex items-center justify-between text-xs font-semibold text-slate-500 dark:text-slate-400">
             <span>Total JIRA Tickets</span>
@@ -98,19 +113,19 @@ export default function JiraTicketsTab({ logs = [], isPersonalScope = false, onS
 
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
           <div className="flex items-center justify-between text-xs font-semibold text-slate-500 dark:text-slate-400">
-            <span>Unique Creators</span>
-            <User className="w-4 h-4 text-blue-500" />
+            <span>Open</span>
+            <AlertCircle className="w-4 h-4 text-blue-500" />
           </div>
-          <div className="mt-2 text-2xl font-extrabold text-slate-900 dark:text-white">{summary.uniqueCreators}</div>
-          <div className="mt-1 text-[11px] text-slate-500">Employees who raised tickets</div>
+          <div className="mt-2 text-2xl font-extrabold text-slate-900 dark:text-white">{summary.openCount}</div>
+          <div className="mt-1 text-[11px] text-slate-500">Awaiting HR pickup</div>
         </div>
 
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
           <div className="flex items-center justify-between text-xs font-semibold text-slate-500 dark:text-slate-400">
-            <span>Open / In Progress</span>
-            <AlertCircle className="w-4 h-4 text-indigo-500" />
+            <span>In Progress</span>
+            <Clock className="w-4 h-4 text-indigo-500" />
           </div>
-          <div className="mt-2 text-2xl font-extrabold text-slate-900 dark:text-white">{summary.openCount}</div>
+          <div className="mt-2 text-2xl font-extrabold text-slate-900 dark:text-white">{summary.inProgressCount}</div>
           <div className="mt-1 text-[11px] text-slate-500">Active HR follow-up items</div>
         </div>
 
@@ -139,24 +154,42 @@ export default function JiraTicketsTab({ logs = [], isPersonalScope = false, onS
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative">
+          <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
+            <div className="relative flex-1 sm:flex-initial">
               <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search key, creator, question..."
-                className="pl-8 pr-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/30 w-56"
+                className="pl-8 pr-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/30 w-full sm:w-56"
               />
             </div>
 
-            <div className="relative inline-flex items-center">
+            {(!isPersonalScope || uniqueCreators.length > 1) && (
+              <div className="relative inline-flex items-center flex-1 sm:flex-initial min-w-[140px]">
+                <User className="w-3.5 h-3.5 absolute left-2.5 text-slate-400 pointer-events-none" />
+                <select
+                  value={creatorFilter}
+                  onChange={(e) => setCreatorFilter(e.target.value)}
+                  aria-label="Filter by creator"
+                  className="w-full sm:w-auto max-w-[200px] pl-8 pr-6 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/30 cursor-pointer truncate"
+                >
+                  <option value="all">All Creators ({uniqueCreators.length})</option>
+                  {uniqueCreators.map((c) => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div className="relative inline-flex items-center flex-1 sm:flex-initial">
               <Filter className="w-3.5 h-3.5 absolute left-2.5 text-slate-400 pointer-events-none" />
               <select
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value)}
-                className="pl-8 pr-6 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/30 cursor-pointer"
+                aria-label="Filter by status"
+                className="w-full sm:w-auto pl-8 pr-6 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/30 cursor-pointer"
               >
                 <option value="all">All Statuses</option>
                 {uniqueStatuses.map((s) => (
