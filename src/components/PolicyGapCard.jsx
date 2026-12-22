@@ -221,8 +221,7 @@ export default function PolicyGapCard({ logs = [], theme = 'light', onSelectRow 
         employeeCount: r.employees.size,
         jiraList: Array.from(r.jiraNumbers),
       }))
-      .sort((a, b) => b.count - a.count || b.employeeCount - a.employeeCount)
-      .slice(0, 8);
+      .sort((a, b) => b.count - a.count || b.employeeCount - a.employeeCount);
 
     const pct = allLogs.length > 0 ? Math.round((gaps.length / allLogs.length) * 100) : 0;
 
@@ -239,6 +238,14 @@ export default function PolicyGapCard({ logs = [], theme = 'light', onSelectRow 
       recurringQuestions: recurring,
     };
   }, [logs]);
+
+  const visibleRecurring = useMemo(() => {
+    const list =
+      topicFilter === 'all'
+        ? recurringQuestions
+        : recurringQuestions.filter((item) => item.topic === topicFilter);
+    return list.slice(0, 8);
+  }, [recurringQuestions, topicFilter]);
 
   const filteredQueries = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -473,22 +480,31 @@ export default function PolicyGapCard({ logs = [], theme = 'light', onSelectRow 
 
         {/* Right: Top Recurring Unanswered Questions */}
         <div className="lg:col-span-7 p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col">
-          <div className="mb-3">
-            <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-              Top Recurring Unanswered Questions
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Prioritize adding documentation for these repeated employee requests
-            </p>
+          <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                Top Recurring Unanswered Questions
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                {topicFilter === 'all'
+                  ? 'Prioritize adding documentation for these repeated employee requests'
+                  : `Showing top recurring unanswered requests in ${topicFilter}`}
+              </p>
+            </div>
+            {topicFilter !== 'all' && (
+              <span className={`px-2.5 py-1 rounded-full text-[11px] font-bold border ${getTopicColors(topicFilter).pill}`}>
+                {topicFilter}
+              </span>
+            )}
           </div>
 
-          {recurringQuestions.length === 0 ? (
+          {visibleRecurring.length === 0 ? (
             <div className="flex-1 min-h-[200px] flex items-center justify-center text-xs text-slate-500 dark:text-slate-400">
-              No unanswered questions recorded.
+              No unanswered questions recorded for this topic.
             </div>
           ) : (
             <div className="space-y-2.5 overflow-y-auto max-h-[320px] pr-1">
-              {recurringQuestions.map((item) => (
+              {visibleRecurring.map((item) => (
                 <button
                   key={item.key}
                   type="button"
