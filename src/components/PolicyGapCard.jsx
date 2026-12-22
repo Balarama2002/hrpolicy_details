@@ -1,59 +1,71 @@
 import React, { useMemo, useState } from 'react';
 import {
-  FileWarning,
-  ChevronDown,
-  ChevronUp,
-  Search,
+  BookOpen,
+  Download,
+  HelpCircle,
+  TrendingUp,
   Ticket,
-  Users,
-  MessageSquareWarning,
+  ThumbsDown,
+  AlertTriangle,
+  Search,
+  Filter,
   Eye,
-  Sparkles,
+  X,
 } from 'lucide-react';
+import {
+  ResponsiveContainer,
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  Tooltip,
+  CartesianGrid,
+  Cell,
+} from 'recharts';
 
 const POLICY_TOPIC_RULES = [
   {
-    topic: 'Relocation & Moving Reimbursement',
+    topic: 'Relocation & Moving',
     keywords: ['relocat', 'moving', 'house shift', 'transfer allowance', 'shifting allowance'],
   },
   {
-    topic: 'Leave, PTO & Sabbatical Policy',
+    topic: 'Leave & PTO Policy',
     keywords: ['leave', 'pto', 'vacation', 'sick', 'maternity', 'paternity', 'parental', 'bereavement', 'sabbatical', 'encash', 'carry forward', 'holiday', 'comp off', 'comp-off'],
   },
   {
-    topic: 'Payroll, Payslip & Tax Deductions',
+    topic: 'Payroll, Payslip & Tax',
     keywords: ['payroll', 'salary', 'payslip', 'pay slip', 'tax', 'tds', 'form 16', 'form16', 'provident fund', 'pf ', 'epf', 'gratuity', 'bonus', 'variable pay', 'deduction', 'appraisal', 'increment', 'hike'],
   },
   {
-    topic: 'Expense & Travel Reimbursement',
+    topic: 'Expense & Travel',
     keywords: ['reimburs', 'expense', 'travel', 'flight', 'hotel', 'per diem', 'cab', 'mileage', 'meal allowance', 'internet allowance', 'broadband', 'stipend'],
   },
   {
-    topic: 'Health Insurance & Medical Benefits',
+    topic: 'Health Insurance & Benefits',
     keywords: ['insurance', 'mediclaim', 'medical', 'health', 'dental', 'vision', 'dependent', 'hospital', 'wellness', 'esi', 'claim'],
   },
   {
-    topic: 'Remote Work, Hybrid & Attendance',
+    topic: 'Remote Work & Attendance',
     keywords: ['wfh', 'work from home', 'remote', 'hybrid', 'shift', 'attendance', 'biometric', 'login hour', 'flexi', 'overtime', 'working hour'],
   },
   {
-    topic: 'Exit, Notice Period & Offboarding',
+    topic: 'Exit & Offboarding',
     keywords: ['exit', 'resign', 'notice period', 'buyout', 'fnf', 'full and final', 'relieving', 'experience letter', 'offboard', 'termination', 'severance'],
   },
   {
-    topic: 'Onboarding, Probation & Confirmation',
+    topic: 'Onboarding & Probation',
     keywords: ['onboard', 'probation', 'confirmation', 'joining', 'background verification', 'bgv', 'id card', 'induction'],
   },
   {
-    topic: 'IT, Access & Equipment Support',
-    keywords: ['laptop', 'vpn', 'password', 'outlook', 'teams', 'software', 'access', 'hardware', 'asset', 'monitor'],
+    topic: 'IT, Access & Portals',
+    keywords: ['greythr', 'greyt', 'portal', 'laptop', 'vpn', 'password', 'outlook', 'teams', 'software', 'access', 'hardware', 'asset', 'monitor', 'login'],
   },
   {
-    topic: 'Learning, Certification & Upskilling',
+    topic: 'Learning & Upskilling',
     keywords: ['training', 'certif', 'course', 'tuition', 'conference', 'learning', 'upskill', 'udemy', 'coursera'],
   },
   {
-    topic: 'Code of Conduct, POSH & Compliance',
+    topic: 'Compliance & Conduct',
     keywords: ['posh', 'harassment', 'compliance', 'code of conduct', 'nda', 'moonlighting', 'grievance', 'disciplinary', 'ethics'],
   },
 ];
@@ -68,6 +80,8 @@ const STOP_WORDS = new Set([
   'policy', 'policies', 'company', 'hr', 'agent', 'companion', 'detail', 'details', 'info', 'information', 'doc', 'document',
 ]);
 
+const CATEGORY_COLORS = ['#ec4899', '#6366f1', '#3b82f6', '#f59e0b', '#10b981', '#8b5cf6', '#06b6d4', '#f43f5e'];
+
 function extractTopicLabel(question) {
   const raw = String(question || '').trim();
   const lower = ` ${raw.toLowerCase()} `;
@@ -78,289 +92,522 @@ function extractTopicLabel(question) {
     }
   }
 
-  // Dynamic fallback: extract meaningful keywords to cluster uncategorized gaps
   const words = raw
     .toLowerCase()
     .replace(/[^a-z0-9\s]/g, ' ')
     .split(/\s+/)
     .filter((w) => w.length >= 3 && !STOP_WORDS.has(w));
 
-  if (words.length === 0) {
-    return 'General / Uncategorized Queries';
-  }
+  if (words.length === 0) return 'General HR Queries';
 
-  const keyPhrase = words
+  return words
     .slice(0, 3)
     .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
     .join(' ');
-
-  return keyPhrase;
 }
 
-export default function PolicyGapCard({ logs = [], periodLabel = 'Selected Period', onSelectRow }) {
-  const [searchTerm, setSearchTerm] = useState('');
-  const [expandedTopic, setExpandedTopic] = useState(null);
-  const [showAll, setShowAll] = useState(false);
+function normalizeQuestionKey(question) {
+  return String(question || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
-  const { totalInsufficient, uniqueEmployeesTotal, gaps } = useMemo(() => {
-    const insufficientLogs = (logs || []).filter(
-      (item) => String(item.status || '').toLowerCase() === 'insufficient data'
-    );
+export default function PolicyGapCard({ logs = [], theme = 'light', onSelectRow }) {
+  const [searchQuery, setSearchQuery] = useState('');
+  const [topicFilter, setTopicFilter] = useState('all');
+  const [escalationFilter, setEscalationFilter] = useState('all');
 
-    const topicMap = new Map();
-    const overallEmployees = new Set();
+  const isDark = theme === 'dark';
 
-    insufficientLogs.forEach((item) => {
-      const topic = extractTopicLabel(item.cleanQuestion || item.rawQuestion);
-      const empId = String(item.user_email || item.email || item.name || item.user_name || 'Unknown')
-        .trim()
-        .toLowerCase();
-      overallEmployees.add(empId);
+  const {
+    gapLogs,
+    totalQueries,
+    gapPercentage,
+    topicChartData,
+    uniqueTopics,
+    topTopicName,
+    escalatedCount,
+    withoutTicketCount,
+    negativeFeedbackCount,
+    recurringQuestions,
+  } = useMemo(() => {
+    const allLogs = logs || [];
+    const gaps = allLogs
+      .filter((item) => {
+        const isInsuff = String(item.status || '').toLowerCase() === 'insufficient data';
+        const isNotHelpful = String(item.feedback || '').toLowerCase().includes('not helpful');
+        return isInsuff || isNotHelpful;
+      })
+      .map((item) => {
+        const questionText = item.cleanQuestion || item.rawQuestion || 'Unlabeled query';
+        return {
+          ...item,
+          topic: extractTopicLabel(questionText),
+          questionText,
+          employeeName: item.name || item.user_name || 'Employee',
+          employeeEmail: item.user_email || item.email || '',
+          isEscalated: Boolean(item.jiraNumber),
+          isNegativeFeedback: String(item.feedback || '').toLowerCase().includes('not helpful'),
+        };
+      })
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
-      if (!topicMap.has(topic)) {
-        topicMap.set(topic, {
-          topic,
-          queries: [],
+    const topicCounts = new Map();
+    const recurringMap = new Map();
+    let escalated = 0;
+    let negative = 0;
+
+    gaps.forEach((g) => {
+      topicCounts.set(g.topic, (topicCounts.get(g.topic) || 0) + 1);
+      if (g.isEscalated) escalated += 1;
+      if (g.isNegativeFeedback) negative += 1;
+
+      const qKey = normalizeQuestionKey(g.questionText) || g.topic.toLowerCase();
+      const empKey = (g.employeeEmail || g.employeeName).toLowerCase();
+      if (!recurringMap.has(qKey)) {
+        recurringMap.set(qKey, {
+          key: qKey,
+          questionText: g.questionText,
+          topic: g.topic,
+          count: 0,
           employees: new Set(),
-          jiraCount: 0,
-          latestAt: item.createdAt || '',
+          jiraNumbers: new Set(),
+          sampleLog: g,
         });
       }
-
-      const entry = topicMap.get(topic);
-      entry.queries.push(item);
-      entry.employees.add(empId);
-      if (item.jiraNumber) entry.jiraCount += 1;
-      if (item.createdAt && (!entry.latestAt || new Date(item.createdAt) > new Date(entry.latestAt))) {
-        entry.latestAt = item.createdAt;
-      }
+      const rec = recurringMap.get(qKey);
+      rec.count += 1;
+      rec.employees.add(empKey);
+      if (g.jiraNumber) rec.jiraNumbers.add(String(g.jiraNumber).trim().toUpperCase());
     });
 
-    const sortedGaps = Array.from(topicMap.values())
-      .map((g) => ({
-        topic: g.topic,
-        queryCount: g.queries.length,
-        employeeCount: g.employees.size,
-        jiraCount: g.jiraCount,
-        latestAt: g.latestAt,
-        queries: g.queries.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)),
+    const chartData = Array.from(topicCounts.entries())
+      .map(([topic, count]) => ({ topic, count }))
+      .sort((a, b) => b.count - a.count);
+
+    const recurring = Array.from(recurringMap.values())
+      .map((r) => ({
+        ...r,
+        employeeCount: r.employees.size,
+        jiraList: Array.from(r.jiraNumbers),
       }))
-      .sort((a, b) => b.queryCount - a.queryCount || b.employeeCount - a.employeeCount);
+      .sort((a, b) => b.count - a.count || b.employeeCount - a.employeeCount)
+      .slice(0, 8);
+
+    const pct = allLogs.length > 0 ? Math.round((gaps.length / allLogs.length) * 100) : 0;
 
     return {
-      totalInsufficient: insufficientLogs.length,
-      uniqueEmployeesTotal: overallEmployees.size,
-      gaps: sortedGaps,
+      gapLogs: gaps,
+      totalQueries: allLogs.length,
+      gapPercentage: pct,
+      topicChartData: chartData,
+      uniqueTopics: chartData.map((d) => d.topic),
+      topTopicName: chartData[0]?.topic || 'None',
+      escalatedCount: escalated,
+      withoutTicketCount: gaps.length - escalated,
+      negativeFeedbackCount: negative,
+      recurringQuestions: recurring,
     };
   }, [logs]);
 
-  const filteredGaps = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
-    if (!q) return gaps;
-    return gaps.filter(
-      (g) =>
+  const filteredQueries = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return gapLogs.filter((g) => {
+      if (topicFilter !== 'all' && g.topic !== topicFilter) return false;
+      if (escalationFilter === 'escalated' && !g.isEscalated) return false;
+      if (escalationFilter === 'not_escalated' && g.isEscalated) return false;
+      if (!q) return true;
+      return (
+        g.questionText.toLowerCase().includes(q) ||
+        g.employeeName.toLowerCase().includes(q) ||
+        g.employeeEmail.toLowerCase().includes(q) ||
         g.topic.toLowerCase().includes(q) ||
-        g.queries.some((item) => (item.cleanQuestion || '').toLowerCase().includes(q))
-    );
-  }, [gaps, searchTerm]);
+        String(g.jiraNumber || '').toLowerCase().includes(q)
+      );
+    });
+  }, [gapLogs, searchQuery, topicFilter, escalationFilter]);
 
-  const visibleGaps = showAll ? filteredGaps : filteredGaps.slice(0, 6);
-  const maxCount = gaps[0]?.queryCount || 1;
-  const periodPhrase = periodLabel ? periodLabel.toLowerCase() : 'this period';
+  const handleExportCsv = () => {
+    const headers = ['Topic', 'Question', 'Employee', 'Email', 'Status', 'Feedback', 'JIRA Ticket', 'Created At'];
+    const escape = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const rows = filteredQueries.map((g) => [
+      escape(g.topic),
+      escape(g.questionText),
+      escape(g.employeeName),
+      escape(g.employeeEmail),
+      escape(g.status),
+      escape(g.feedback || 'Unrated'),
+      escape(g.jiraNumber || ''),
+      escape(g.createdAt),
+    ]);
+    const csv = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `policy-gap-report-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const chartHeight = Math.max(220, topicChartData.length * 46);
 
   return (
-    <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden">
-      {/* Header */}
-      <div className="p-4 sm:p-5 border-b border-slate-200 dark:border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-3">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="w-8 h-8 rounded-xl bg-rose-500/10 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
-              <FileWarning className="w-4 h-4" />
-            </div>
-            <h2 className="text-base font-bold text-slate-900 dark:text-white">
-              Policy Gap Dashboard — Top Unanswered Questions
-            </h2>
-            <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20">
-              {totalInsufficient} Insufficient Data
-            </span>
+    <div className="space-y-5 animate-fadeIn">
+      {/* 1. Header Card */}
+      <div className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-start sm:items-center gap-3.5 min-w-0">
+          <div className="w-11 h-11 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+            <BookOpen className="w-5 h-5" />
           </div>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            {totalInsufficient > 0
-              ? `Grouped into ${gaps.length} policy topic${gaps.length === 1 ? '' : 's'} across ${uniqueEmployeesTotal} employee${uniqueEmployeesTotal === 1 ? '' : 's'} (${periodLabel}) — highlight missing or unclear docs.`
-              : `All employee queries in ${periodLabel} had sufficient policy documentation.`}
-          </p>
+          <div className="min-w-0">
+            <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
+              Policy Gap Intelligence
+            </h1>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Unanswered and low-confidence employee questions clustered by HR topic so you know which policy documents to add or update.
+            </p>
+          </div>
         </div>
 
-        {gaps.length > 0 && (
-          <div className="relative w-full md:w-64 shrink-0">
-            <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Filter policy gap topics..."
-              className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-rose-500/30"
-            />
-          </div>
-        )}
+        <button
+          type="button"
+          onClick={handleExportCsv}
+          disabled={filteredQueries.length === 0}
+          className="self-start sm:self-center inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 shadow-xs transition cursor-pointer disabled:opacity-50 shrink-0"
+        >
+          <Download className="w-3.5 h-3.5" />
+          <span>Export Gap Report</span>
+        </button>
       </div>
 
-      {/* Body */}
-      <div className="p-4 sm:p-5">
-        {filteredGaps.length === 0 ? (
-          <div className="py-8 text-center text-xs text-slate-500 dark:text-slate-400 flex flex-col items-center gap-2">
-            <Sparkles className="w-5 h-5 text-emerald-500" />
-            <span>
-              {totalInsufficient === 0
-                ? 'No Insufficient Data queries found in this time range.'
-                : 'No policy gap topics match your filter.'}
+      {/* 2. 4 KPI Cards */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            <span>Total Knowledge Gaps</span>
+            <HelpCircle className="w-4 h-4 text-amber-500 shrink-0" />
+          </div>
+          <div className="mt-2 flex items-baseline gap-2 flex-wrap">
+            <span className="text-2xl font-extrabold text-slate-900 dark:text-white">{gapLogs.length}</span>
+            <span className="text-xs font-bold text-amber-600 dark:text-amber-400">
+              {gapPercentage}% of {totalQueries} queries
             </span>
           </div>
-        ) : (
-          <div className="space-y-3">
-            {visibleGaps.map((gap, idx) => {
-              const isExpanded = expandedTopic === gap.topic;
-              const pct = Math.max(8, Math.round((gap.queryCount / maxCount) * 100));
-              const empWord = gap.employeeCount === 1 ? 'employee' : 'employees';
-              const queryWord = gap.queryCount === 1 ? 'query' : 'queries';
+        </div>
 
-              return (
-                <div
-                  key={gap.topic}
-                  className="rounded-xl border border-slate-200/90 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 overflow-hidden transition-colors"
-                >
-                  <button
-                    type="button"
-                    onClick={() => setExpandedTopic(isExpanded ? null : gap.topic)}
-                    className="w-full text-left p-3.5 sm:p-4 hover:bg-slate-100/70 dark:hover:bg-slate-900/70 transition cursor-pointer"
-                  >
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="inline-flex items-center justify-center w-5 h-5 rounded-md bg-rose-500/15 text-rose-600 dark:text-rose-400 text-[11px] font-bold shrink-0">
-                            #{idx + 1}
-                          </span>
-                          <span className="text-sm font-bold text-slate-900 dark:text-white truncate">
-                            {gap.topic}
-                          </span>
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20">
-                            No doc found
-                          </span>
-                        </div>
-                        <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
-                          <span className="font-semibold text-slate-900 dark:text-white">
-                            {gap.employeeCount} {empWord}
-                          </span>{' '}
-                          asked about <span className="font-semibold">{gap.topic}</span> ({periodPhrase}) —{' '}
-                          <span className="font-semibold text-rose-600 dark:text-rose-400">
-                            {gap.queryCount} {queryWord}
-                          </span>
-                          {gap.jiraCount > 0 && (
-                            <span className="text-slate-500 dark:text-slate-400">
-                              {' '}• {gap.jiraCount} escalated to JIRA
-                            </span>
-                          )}
-                        </p>
-                      </div>
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            <span>Impacted Policy Topics</span>
+            <TrendingUp className="w-4 h-4 text-indigo-500 shrink-0" />
+          </div>
+          <div className="mt-2 flex items-baseline gap-2 flex-wrap">
+            <span className="text-2xl font-extrabold text-slate-900 dark:text-white">{uniqueTopics.length}</span>
+            <span className="text-xs text-slate-500 dark:text-slate-400 truncate">
+              Top: {topTopicName}
+            </span>
+          </div>
+        </div>
 
-                      <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
-                        <div className="flex items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400">
-                          <span className="inline-flex items-center gap-1 font-semibold text-slate-700 dark:text-slate-200">
-                            <Users className="w-3.5 h-3.5 text-blue-500" />
-                            {gap.employeeCount}
-                          </span>
-                          <span className="inline-flex items-center gap-1 font-semibold text-rose-600 dark:text-rose-400">
-                            <MessageSquareWarning className="w-3.5 h-3.5" />
-                            {gap.queryCount}
-                          </span>
-                          {gap.jiraCount > 0 && (
-                            <span className="inline-flex items-center gap-1 font-semibold text-amber-600 dark:text-amber-400">
-                              <Ticket className="w-3.5 h-3.5" />
-                              {gap.jiraCount}
-                            </span>
-                          )}
-                        </div>
-                        {isExpanded ? (
-                          <ChevronUp className="w-4 h-4 text-slate-400" />
-                        ) : (
-                          <ChevronDown className="w-4 h-4 text-slate-400" />
-                        )}
-                      </div>
-                    </div>
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            <span>Escalated to Tickets</span>
+            <Ticket className="w-4 h-4 text-blue-500 shrink-0" />
+          </div>
+          <div className="mt-2 flex items-baseline gap-2 flex-wrap">
+            <span className="text-2xl font-extrabold text-slate-900 dark:text-white">{escalatedCount}</span>
+            <span className="text-xs text-slate-500 dark:text-slate-400">
+              {withoutTicketCount} without ticket
+            </span>
+          </div>
+        </div>
 
-                    {/* Relative Gap Frequency Bar */}
-                    <div className="mt-2.5 h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-gradient-to-r from-rose-500 to-amber-500 transition-all duration-300"
-                        style={{ width: `${pct}%` }}
-                      />
-                    </div>
-                  </button>
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            <span>Negative Feedback</span>
+            <ThumbsDown className="w-4 h-4 text-rose-500 shrink-0" />
+          </div>
+          <div className="mt-2 flex items-baseline gap-2 flex-wrap">
+            <span className="text-2xl font-extrabold text-slate-900 dark:text-white">{negativeFeedbackCount}</span>
+            <span className="text-xs text-slate-500 dark:text-slate-400">
+              Marked unhelpful by staff
+            </span>
+          </div>
+        </div>
+      </div>
 
-                  {/* Expanded Drill-Down of Actual Unanswered Questions */}
-                  {isExpanded && (
-                    <div className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 divide-y divide-slate-100 dark:divide-slate-800/80">
-                      {gap.queries.slice(0, 10).map((item) => (
-                        <div
-                          key={item.id || `${item.createdAt}-${item.cleanQuestion}`}
-                          className="px-3.5 sm:px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <p className="text-slate-800 dark:text-slate-200 font-medium break-words">
-                              “{item.cleanQuestion || item.rawQuestion || 'Unlabeled query'}”
-                            </p>
-                            <div className="flex flex-wrap items-center gap-2 mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                              <span>{item.name || item.user_name || 'Employee'}</span>
-                              <span>•</span>
-                              <span>{new Date(item.createdAt).toLocaleDateString()}</span>
-                              {item.jiraNumber && (
-                                <>
-                                  <span>•</span>
-                                  <span className="inline-flex items-center gap-1 font-mono font-semibold text-amber-600 dark:text-amber-400">
-                                    <Ticket className="w-3 h-3" />
-                                    {item.jiraNumber}
-                                  </span>
-                                </>
-                              )}
-                            </div>
-                          </div>
-                          {onSelectRow && (
-                            <button
-                              type="button"
-                              onClick={() => onSelectRow(item)}
-                              className="self-start sm:self-center inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-blue-500/10 text-slate-700 hover:text-blue-600 dark:bg-slate-800 dark:text-slate-300 dark:hover:text-blue-400 font-semibold transition cursor-pointer shrink-0"
-                            >
-                              <Eye className="w-3 h-3" />
-                              <span>Inspect</span>
-                            </button>
-                          )}
-                        </div>
-                      ))}
-                      {gap.queries.length > 10 && (
-                        <div className="px-4 py-2 text-[11px] text-slate-500 dark:text-slate-400 bg-slate-50/70 dark:bg-slate-950/40">
-                          Showing latest 10 of {gap.queries.length} queries in this topic.
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-
-            {filteredGaps.length > 6 && (
-              <div className="pt-1 flex justify-center">
-                <button
-                  type="button"
-                  onClick={() => setShowAll((prev) => !prev)}
-                  className="px-4 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition cursor-pointer"
-                >
-                  {showAll ? 'Show Top 6 Topics' : `Show All ${filteredGaps.length} Topics`}
-                </button>
-              </div>
+      {/* 3. Category Bar Chart & Top Recurring Questions */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        {/* Left: Gaps by Policy Category */}
+        <div className="lg:col-span-5 p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col">
+          <div className="flex items-start justify-between gap-2 mb-3">
+            <div>
+              <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                Gaps by Policy Category
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Click any bar or filter below to inspect unanswered questions in that topic
+              </p>
+            </div>
+            {topicFilter !== 'all' && (
+              <button
+                type="button"
+                onClick={() => setTopicFilter('all')}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-blue-500/10 text-blue-600 dark:text-blue-400 text-[11px] font-bold cursor-pointer shrink-0"
+              >
+                <span>Clear</span>
+                <X className="w-3 h-3" />
+              </button>
             )}
           </div>
-        )}
+
+          {topicChartData.length === 0 ? (
+            <div className="flex-1 min-h-[200px] flex items-center justify-center text-xs text-slate-500 dark:text-slate-400">
+              No policy gaps detected.
+            </div>
+          ) : (
+            <div className="w-full" style={{ height: chartHeight }}>
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={topicChartData}
+                  layout="vertical"
+                  margin={{ top: 8, right: 20, left: 10, bottom: 8 }}
+                >
+                  <CartesianGrid
+                    strokeDasharray="3 3"
+                    horizontal={false}
+                    stroke={isDark ? '#1e293b' : '#e2e8f0'}
+                  />
+                  <XAxis
+                    type="number"
+                    allowDecimals={false}
+                    tick={{ fill: isDark ? '#94a3b8' : '#64748b', fontSize: 11 }}
+                    axisLine={{ stroke: isDark ? '#334155' : '#cbd5e1' }}
+                    tickLine={{ stroke: isDark ? '#334155' : '#cbd5e1' }}
+                  />
+                  <YAxis
+                    type="category"
+                    dataKey="topic"
+                    width={130}
+                    tick={{ fill: isDark ? '#cbd5e1' : '#475569', fontSize: 11 }}
+                    axisLine={{ stroke: isDark ? '#334155' : '#cbd5e1' }}
+                    tickLine={false}
+                  />
+                  <Tooltip
+                    cursor={{ fill: isDark ? 'rgba(148,163,184,0.08)' : 'rgba(148,163,184,0.12)' }}
+                    contentStyle={{
+                      backgroundColor: isDark ? '#0f172a' : '#ffffff',
+                      borderColor: isDark ? '#334155' : '#e2e8f0',
+                      borderRadius: '12px',
+                      fontSize: '12px',
+                    }}
+                  />
+                  <Bar
+                    dataKey="count"
+                    name="Unanswered Queries"
+                    radius={[0, 8, 8, 0]}
+                    barSize={28}
+                    className="cursor-pointer"
+                    onClick={(data) => {
+                      if (data?.topic) {
+                        setTopicFilter((prev) => (prev === data.topic ? 'all' : data.topic));
+                      }
+                    }}
+                  >
+                    {topicChartData.map((entry, idx) => (
+                      <Cell
+                        key={entry.topic}
+                        fill={CATEGORY_COLORS[idx % CATEGORY_COLORS.length]}
+                        fillOpacity={topicFilter === 'all' || topicFilter === entry.topic ? 1 : 0.35}
+                      />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+        </div>
+
+        {/* Right: Top Recurring Unanswered Questions */}
+        <div className="lg:col-span-7 p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col">
+          <div className="mb-3">
+            <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+              Top Recurring Unanswered Questions
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Prioritize adding documentation for these repeated employee requests
+            </p>
+          </div>
+
+          {recurringQuestions.length === 0 ? (
+            <div className="flex-1 min-h-[200px] flex items-center justify-center text-xs text-slate-500 dark:text-slate-400">
+              No unanswered questions recorded.
+            </div>
+          ) : (
+            <div className="space-y-2.5 overflow-y-auto max-h-[320px] pr-1">
+              {recurringQuestions.map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => onSelectRow && onSelectRow(item.sampleLog)}
+                  className="w-full text-left p-3.5 rounded-xl bg-slate-50/80 dark:bg-slate-950/60 hover:bg-slate-100/80 dark:hover:bg-slate-800/60 border border-slate-200/80 dark:border-slate-800 transition flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 cursor-pointer"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5 mb-1.5">
+                      <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-pink-500 text-white">
+                        {item.topic}
+                      </span>
+                      {item.jiraList.map((key) => (
+                        <span
+                          key={key}
+                          className="px-2 py-0.5 rounded-full text-[11px] font-mono font-bold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/25"
+                        >
+                          {key}
+                        </span>
+                      ))}
+                    </div>
+                    <p className="text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 break-words">
+                      {item.questionText}
+                    </p>
+                  </div>
+
+                  <div className="text-left sm:text-right shrink-0">
+                    <div className="text-xs font-extrabold text-blue-600 dark:text-blue-400">
+                      {item.count}x asked
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {item.employeeCount} {item.employeeCount === 1 ? 'employee' : 'employees'}
+                    </div>
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
-    </section>
+
+      {/* 4. All Knowledge Gap Queries Table */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden">
+        <div className="p-4 sm:p-5 border-b border-slate-200 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
+            <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+              All Knowledge Gap Queries ({filteredQueries.length})
+            </h2>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
+            <div className="relative flex-1 sm:flex-initial">
+              <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search question, employee, ticket..."
+                className="w-full sm:w-60 pl-8 pr-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+              />
+            </div>
+
+            <div className="relative inline-flex items-center flex-1 sm:flex-initial">
+              <Filter className="w-3.5 h-3.5 absolute left-2.5 text-slate-400 pointer-events-none" />
+              <select
+                value={topicFilter}
+                onChange={(e) => setTopicFilter(e.target.value)}
+                aria-label="Filter by topic"
+                className="w-full sm:w-auto pl-8 pr-6 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/30 cursor-pointer"
+              >
+                <option value="all">All Topics</option>
+                {uniqueTopics.map((t) => (
+                  <option key={t} value={t}>{t}</option>
+                ))}
+              </select>
+            </div>
+
+            <select
+              value={escalationFilter}
+              onChange={(e) => setEscalationFilter(e.target.value)}
+              aria-label="Filter by escalation state"
+              className="flex-1 sm:flex-initial px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/30 cursor-pointer"
+            >
+              <option value="all">All Escalation States</option>
+              <option value="escalated">Escalated to JIRA</option>
+              <option value="not_escalated">No Ticket Created</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="bg-slate-50 dark:bg-slate-950/60 border-b border-slate-200 dark:border-slate-800 text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                <th className="py-3 px-4 font-bold">Topic</th>
+                <th className="py-3 px-4 font-bold">Employee</th>
+                <th className="py-3 px-4 font-bold">Unanswered Question</th>
+                <th className="py-3 px-4 font-bold">Ticket</th>
+                <th className="py-3 px-4 font-bold">Date</th>
+                <th className="py-3 px-4 font-bold text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+              {filteredQueries.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="py-10 text-center text-slate-500 dark:text-slate-400">
+                    No knowledge gap queries found matching your filters.
+                  </td>
+                </tr>
+              ) : (
+                filteredQueries.map((item) => (
+                  <tr
+                    key={item.id || `${item.createdAt}-${item.questionText}`}
+                    className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
+                  >
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-pink-500/10 text-pink-700 dark:text-pink-300 border border-pink-500/20">
+                        {item.topic}
+                      </span>
+                    </td>
+                    <td className="py-3 px-4">
+                      <div className="font-semibold text-slate-900 dark:text-slate-100">{item.employeeName}</div>
+                      {item.employeeEmail && (
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">{item.employeeEmail}</div>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 max-w-md">
+                      <p className="text-slate-800 dark:text-slate-200 line-clamp-2 break-words">{item.questionText}</p>
+                    </td>
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      {item.jiraNumber ? (
+                        <span className="px-2 py-0.5 rounded-lg bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/25 font-mono font-bold">
+                          {item.jiraNumber}
+                        </span>
+                      ) : (
+                        <span className="text-slate-400">—</span>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 whitespace-nowrap text-slate-500 dark:text-slate-400">
+                      {new Date(item.createdAt).toLocaleDateString()}
+                    </td>
+                    <td className="py-3 px-4 text-right whitespace-nowrap">
+                      {onSelectRow && (
+                        <button
+                          type="button"
+                          onClick={() => onSelectRow(item)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-blue-500/10 text-slate-700 hover:text-blue-600 dark:bg-slate-800 dark:text-slate-300 dark:hover:text-blue-400 font-semibold transition cursor-pointer"
+                        >
+                          <Eye className="w-3 h-3" />
+                          <span>Inspect</span>
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
   );
 }
