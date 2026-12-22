@@ -41,6 +41,23 @@ export function validateCompanyEmail(email) {
 }
 
 /**
+ * Multi-tenant corporate email format validator (domain check enforced by active tenants in backend).
+ * @param {string} email
+ * @returns {string|null}
+ */
+export function validateCorporateEmailFormat(email) {
+  const trimmed = (email || '').trim().toLowerCase();
+  if (!trimmed) {
+    return 'Work email address is required.';
+  }
+  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  if (!emailRegex.test(trimmed)) {
+    return 'Please enter a valid corporate email address.';
+  }
+  return null;
+}
+
+/**
  * Generates a cryptographic SHA-256 hash of a string using Web Crypto API.
  * Ensures that even in secondary tables, passwords are never stored in plain text.
  * @param {string} str 

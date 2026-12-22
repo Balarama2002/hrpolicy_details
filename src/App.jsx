@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import Navbar from './components/Navbar';
+import AmbientBackground from './components/AmbientBackground';
 import TimeFilter from './components/TimeFilter';
 import KpiCards from './components/KpiCards';
 import SearchTrendChart from './components/SearchTrendChart';
@@ -21,12 +22,16 @@ import { useAuth } from './context/AuthContext';
 import AuthPage from './components/auth/AuthPage';
 import ForceResetPasswordModal from './components/auth/ForceResetPasswordModal';
 import AdminPortalModal from './components/admin/AdminPortalModal';
+import SuperAdminTenantsPage from './components/superadmin/SuperAdminTenantsPage';
+import ConnectorHubPage from './components/connectors/ConnectorHubPage';
+import JiraTicketsPage from './components/tickets/JiraTicketsPage';
 import UserQuotaIndicator from './components/UserQuotaIndicator';
 import { checkAndDispatchQuotaAlerts, getQuotaConfig, syncQuotaConfigFromServer, evaluateUserDailyQuota } from './services/quotaService';
 import { Bot, Loader2, Code2, Users, Bell, AlertTriangle, RotateCcw, X } from 'lucide-react';
 
 export default function App() {
-  const { isAuthenticated, user, isAdmin, mustResetPassword, isLoading: isAuthLoading } = useAuth();
+  const { isAuthenticated, user, isAdmin, isHR, isSuperAdmin, mustResetPassword, isLoading: isAuthLoading } = useAuth();
+  const [activePage, setActivePage] = useState('analytics'); // 'analytics' | 'customers'
   const [isAdminPortalOpen, setIsAdminPortalOpen] = useState(false);
   const [proactiveAlertNotice, setProactiveAlertNotice] = useState('');
   const [quotaTick, setQuotaTick] = useState(0);
@@ -67,19 +72,44 @@ export default function App() {
     setTheme(prev => prev === 'dark' ? 'light' : 'dark');
   };
 
-  // Load audit data (silent background polling every 8s)
+  const isFetchingLogsRef = React.useRef(false);
+
+  // Load audit data (deduplicated, silent background polling every 60s when tab is active)
   const loadData = async (silent = false) => {
+    if (!isAuthenticated || !user) return;
+    if (isFetchingLogsRef.current) return;
+    isFetchingLogsRef.current = true;
     if (!silent) setIsLoading(true);
 
     try {
-      const data = await fetchAuditLogs(config);
+      const activeTenantId = Number(user?.tenant_id || 1);
+      const activeTenantName = String(
+        user?.company_name ||
+        user?.tenant_name ||
+        user?.user_metadata?.company_name ||
+        (activeTenantId === 1 ? 'TechyGeekHub' : '')
+      ).trim();
+      const activeTenantNameLower = activeTenantName.toLowerCase();
+      const data = await fetchAuditLogs(config, activeTenantName, activeTenantId);
       setLogs(data);
 
       // Synchronize latest quota limits and resets from database
       syncQuotaConfigFromServer().then(() => setQuotaTick(t => t + 1)).catch(() => {});
 
+      const matchesActiveTenant = (item) => {
+        const rawTid = item.tenant_id ?? item.TENANT_ID ?? '';
+        const tidStr = String(rawTid).trim();
+        const tidLower = tidStr.toLowerCase();
+        if (activeTenantId === 1) {
+          return !tidStr || tidStr === '1' || (activeTenantNameLower && tidLower === activeTenantNameLower);
+        }
+        return tidStr === String(activeTenantId) || (activeTenantNameLower && tidLower === activeTenantNameLower);
+      };
+
+      const scopedForAlerts = data.filter(matchesActiveTenant);
+
       // Proactively check for daily message/token limit breaches & trigger Teams alerts
-      checkAndDispatchQuotaAlerts(data).then((triggered) => {
+      checkAndDispatchQuotaAlerts(scopedForAlerts).then((triggered) => {
         if (triggered && triggered.length > 0) {
           const names = triggered.map(t => t.name).join(', ');
           setProactiveAlertNotice(`⚠️ Teams Alert Sent: ${names} exceeded daily limits today. Check Admin Portal.`);
@@ -97,20 +127,24 @@ export default function App() {
     } catch (err) {
       console.error('Failed to load audit logs', err);
     } finally {
+      isFetchingLogsRef.current = false;
       if (!silent) setIsLoading(false);
     }
   };
 
   useEffect(() => {
+    if (!isAuthenticated || !user) return;
     loadData();
 
-    // Auto-poll every 8 seconds if live connection or user enabled
+    // Auto-poll every 60 seconds only when browser tab is visible
     const interval = setInterval(() => {
-      loadData(true);
-    }, 8000);
+      if (typeof document === 'undefined' || !document.hidden) {
+        loadData(true);
+      }
+    }, 60000);
 
     return () => clearInterval(interval);
-  }, [config]);
+  }, [config, isAuthenticated, user?.tenant_id, user?.company_name, user?.tenant_name]);
 
   // Listen for Admin Quota Resets in real time
   useEffect(() => {
@@ -131,11 +165,26 @@ export default function App() {
     return new Date();
   }, [dateRange.from, dateRange.to]);
 
-  // 1. Role-Based Access Control (RBAC) Scoping:
-  // - Administrator: Sees complete organization data across all employees
-  // - Technical / Member: Sees strictly the queries and tokens utilized by themselves
+  // 1. Role-Based & Multi-Tenant Access Control (RBAC) Scoping:
+  // - Super Admin / Primary Tenant Admin (tenant_id = 1): Sees Tenant 1 / default logs
+  // - Customer Tenant Admin (tenant_id > 1): Sees strictly logs belonging to their own tenant_id
+  // - Technical / Member: Sees strictly the queries and tokens utilized by themselves (within their tenant)
+  const tenantScopedLogs = useMemo(() => {
+    const activeTenantId = Number(user?.tenant_id || 1);
+    const activeTenantNameLower = String(user?.company_name || '').trim().toLowerCase();
+    return logs.filter((item) => {
+      const rawTid = item.tenant_id ?? item.TENANT_ID ?? '';
+      const tidStr = String(rawTid).trim();
+      const tidLower = tidStr.toLowerCase();
+      if (activeTenantId === 1) {
+        return !tidStr || tidStr === '1' || (activeTenantNameLower && tidLower === activeTenantNameLower);
+      }
+      return tidStr === String(activeTenantId) || (activeTenantNameLower && tidLower === activeTenantNameLower);
+    });
+  }, [logs, user?.tenant_id, user?.company_name]);
+
   const userScopedLogs = useMemo(() => {
-    if (isAdmin) return logs;
+    if (isAdmin || isHR) return tenantScopedLogs;
     const userFullName = (user?.full_name || user?.user_metadata?.full_name || user?.name || '').trim().toLowerCase();
     const userEmail = (user?.email || '').trim().toLowerCase();
     const usernamePart = userEmail.split('@')[0].toLowerCase();
@@ -143,7 +192,7 @@ export default function App() {
     // Split user's name into word tokens (e.g. "Hanish Thatikonda" -> ["hanish", "thatikonda"])
     const userParts = userFullName ? userFullName.split(/\s+/).filter(p => p.length >= 3) : [];
 
-    return logs.filter((item) => {
+    return tenantScopedLogs.filter((item) => {
       const logName = (item.name || item.user_name || item.NAME || item.EmployeeName || '').trim().toLowerCase();
       const logEmail = (item.user_email || item.EMAIL || item.email || '').trim().toLowerCase();
 
@@ -164,7 +213,7 @@ export default function App() {
 
       return false;
     });
-  }, [logs, isAdmin, user]);
+  }, [tenantScopedLogs, isAdmin, user]);
 
   // Filter logs by preset or full calendar date range
   const filteredLogs = useMemo(() => {
@@ -253,31 +302,34 @@ export default function App() {
       '7d': d7,
       month,
       year,
-      all: logs.length,
+      all: userScopedLogs.length,
     };
-  }, [logs, referenceDate]);
+  }, [userScopedLogs, referenceDate]);
 
-  // Compute Employee Token Stats & Top Token Consumer across all 150 employees from Employee Details
+  // Compute Employee Token Stats & Top Token Consumer (seed TGH directory ONLY for primary tenant)
   const employeeStats = useMemo(() => {
     const directoryMap = new Map();
+    const activeTenantId = Number(user?.tenant_id || 1);
 
-    // 1. Seed with all employees from Employee Details directory
-    EMPLOYEE_DIRECTORY.forEach((emp) => {
-      if (!emp.EmployeeName) return;
-      const cleanName = emp.EmployeeName.trim();
-      const key = cleanName.toLowerCase();
-      if (!directoryMap.has(key)) {
-        directoryMap.set(key, {
-          name: cleanName,
-          manager: emp.ManagerName || 'N/A',
-          queryCount: 0,
-          promptTokens: 0,
-          completionTokens: 0,
-          totalTokens: 0,
-          cost: 0,
-        });
-      }
-    });
+    // 1. Seed with TechyGeekHub Employee Details ONLY for Tenant 1
+    if (activeTenantId === 1) {
+      EMPLOYEE_DIRECTORY.forEach((emp) => {
+        if (!emp.EmployeeName) return;
+        const cleanName = emp.EmployeeName.trim();
+        const key = cleanName.toLowerCase();
+        if (!directoryMap.has(key)) {
+          directoryMap.set(key, {
+            name: cleanName,
+            manager: emp.ManagerName || 'N/A',
+            queryCount: 0,
+            promptTokens: 0,
+            completionTokens: 0,
+            totalTokens: 0,
+            cost: 0,
+          });
+        }
+      });
+    }
 
     let totalOrgTokens = 0;
 
@@ -692,10 +744,10 @@ export default function App() {
     if (timePreset === 'year') {
       return `Year ${referenceDate.getFullYear()}`;
     }
-    return isAdmin 
-      ? `All Recorded History (${logs.length} Queries)`
+    return (isAdmin || isHR)
+      ? `All Recorded History (${tenantScopedLogs.length} Queries)`
       : `Personal History (${userScopedLogs.length} Queries)`;
-  }, [timePreset, dateRange, filteredLogs.length, referenceDate, logs.length, userScopedLogs.length, isAdmin]);
+  }, [timePreset, dateRange, filteredLogs.length, referenceDate, tenantScopedLogs.length, userScopedLogs.length, isAdmin, isHR]);
 
   const periodLabel = useMemo(() => {
     if (dateRange.from || dateRange.to) {
@@ -731,21 +783,46 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col font-sans transition-colors duration-200">
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col font-sans transition-colors duration-200 relative">
       
-      {/* 1. Header / Navbar with Theme Toggle & Admin Portal */}
+      {/* Subtle Animated Ambient Background (non-intrusive, behind all dashboard content) */}
+      <AmbientBackground theme={theme} />
+
+      {/* 1. Header / Navbar with Theme Toggle, Main UI Tabs & Admin Portal */}
       <Navbar
         onOpenAdminPortal={() => setIsAdminPortalOpen(true)}
+        activePage={
+          isAdmin
+            ? activePage
+            : isHR && (activePage === 'analytics' || activePage === 'jira_tickets')
+            ? activePage
+            : 'analytics'
+        }
+        onSelectPage={setActivePage}
         theme={theme}
         onToggleTheme={toggleTheme}
-        logs={logs}
+        logs={tenantScopedLogs}
       />
 
-      {/* 2. Main Dashboard Content (Spacious Top with Above-the-Fold Chart View) */}
-      <main className="flex-1 w-full max-w-[1850px] mx-auto px-4 sm:px-6 lg:px-10 xl:px-12 py-5 space-y-4 sm:space-y-5">
+      {/* 2. Main Dashboard Content */}
+      <main className="relative z-10 flex-1 w-full max-w-[1850px] mx-auto px-4 sm:px-6 lg:px-10 xl:px-12 py-5 space-y-4 sm:space-y-5">
+        {isSuperAdmin && activePage === 'customers' ? (
+          <SuperAdminTenantsPage theme={theme} />
+        ) : (isAdmin || isHR) && activePage === 'jira_tickets' ? (
+          <JiraTicketsPage logs={tenantScopedLogs} onRefresh={() => loadData(false)} onSelectTicket={setSelectedLog} isRefreshing={isLoading} />
+        ) : isAdmin && activePage === 'sources' ? (
+          <ConnectorHubPage mode="source_drive" />
+        ) : isAdmin && activePage === 'channels' ? (
+          <ConnectorHubPage mode="channel" />
+        ) : isAdmin && activePage === 'ai_vector' ? (
+          <ConnectorHubPage mode="ai_vector" />
+        ) : isAdmin && activePage === 'business_apps' ? (
+          <ConnectorHubPage mode="business_apps" />
+        ) : (
+          <>
         
         {/* Personal Scope Indicator for Technical Staff */}
-        {!isAdmin && (() => {
+        {!isAdmin && !isHR && (() => {
           const qc = getQuotaConfig();
           const userQuota = evaluateUserDailyQuota(user, logs, qc);
           const isExceeded = userQuota.isExceeded;
@@ -880,7 +957,7 @@ export default function App() {
         />
 
         {/* 3. Hero Metric Cards (Including Top Token Consumer % share) */}
-        <KpiCards stats={stats} periodLabel={periodLabel} logs={logs} />
+        <KpiCards stats={stats} periodLabel={periodLabel} logs={tenantScopedLogs} />
 
         {/* 4. Search Volume & Feedback Trend Chart */}
         <SearchTrendChart 
@@ -915,14 +992,16 @@ export default function App() {
             totalOrgTokens={stats.totalTokens} 
           />
         )}
+          </>
+        )}
 
       </main>
 
       {/* 8. Footer (Full Width) */}
-      <footer className="border-t border-slate-200 dark:border-slate-900 bg-white/80 dark:bg-slate-950/80 py-4 text-center text-xs text-slate-500 transition-colors duration-200">
+      <footer className="relative z-10 border-t border-slate-200 dark:border-slate-900 bg-white/80 dark:bg-slate-950/80 py-4 text-center text-xs text-slate-500 transition-colors duration-200">
         <div className="w-full max-w-[1850px] mx-auto px-4 sm:px-6 lg:px-10 xl:px-12">
           <p>
-            TGH HR Assistance Agent Analytics • Enterprise AI Telemetry & Governance
+            HR Companion Analytics &bull; Enterprise AI Telemetry &amp; Governance
           </p>
         </div>
       </footer>
@@ -931,7 +1010,7 @@ export default function App() {
       <AdminPortalModal
         isOpen={isAdminPortalOpen}
         onClose={() => setIsAdminPortalOpen(false)}
-        logs={logs}
+        logs={tenantScopedLogs}
       />
       <ForceResetPasswordModal isOpen={mustResetPassword} />
       {selectedLog && (

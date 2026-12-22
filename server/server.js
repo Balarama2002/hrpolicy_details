@@ -6,6 +6,26 @@ import mysql from 'mysql2/promise';
 import bcrypt from 'bcryptjs';
 import dotenv from 'dotenv';
 import nodemailer from 'nodemailer';
+import {
+  ensureTenantFolder,
+  createTenantCredential,
+  updateTenantCredential,
+  verifyConnectorCredentials,
+  cloneTemplateWorkflowForTenant,
+  deployTenantWorkflows,
+  deleteTenantCredential,
+  buildTenantResourceName,
+  resolveN8nCredentialType,
+  isN8nApiConfigured,
+  buildGoogleOAuthUrl,
+  exchangeAndVerifyGoogleOAuth,
+  buildMicrosoftOAuthUrl,
+  exchangeAndVerifyMicrosoftOAuth,
+  renderOAuthPopupResultHtml,
+  browseConnectorFiles,
+  browseSlackChannels,
+  syncSelectedFilesToPinecone,
+} from './services/n8nConnectorProvisioner.js';
 
 dotenv.config();
 
@@ -16,6 +36,8 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 const COMPANY_DOMAIN = process.env.COMPANY_DOMAIN || '@techygeekhub.com';
 const N8N_EMAIL_SERVICE_URL = process.env.N8N_EMAIL_SERVICE_WEBHOOK_URL || 'https://n8n.srv1901759.hstgr.cloud/webhook/email-service';
+const pendingGoogleOAuth = new Map();
+const pendingMicrosoftOAuth = new Map();
 const userCreatedWebhookCooldown = new Map();
 
 /**
@@ -166,8 +188,65 @@ async function initDatabase() {
       try {
         await connection.query('ALTER TABLE `user_information` ADD COLUMN `otp_expires_at` DATETIME NULL');
       } catch (e) {}
+      try {
+        await connection.query('ALTER TABLE `user_information` ADD COLUMN `tenant_id` INT DEFAULT 1');
+      } catch (e) {}
 
       console.log('[DB] Table `user_information` verified and ready.');
+
+      // Ensure `tenants` table exists for Multi-Tenant Customer Onboarding
+      await connection.query(`
+        CREATE TABLE IF NOT EXISTS \`tenants\` (
+          \`id\` INT AUTO_INCREMENT PRIMARY KEY,
+          \`tenant_key\` VARCHAR(64) NOT NULL UNIQUE,
+          \`company_name\` VARCHAR(255) NOT NULL,
+          \`allowed_domain\` VARCHAR(120) NOT NULL,
+          \`primary_contact_name\` VARCHAR(255) NULL,
+          \`primary_contact_email\` VARCHAR(255) NULL,
+          \`industry\` VARCHAR(120) DEFAULT 'Technology',
+          \`plan_tier\` VARCHAR(50) DEFAULT 'enterprise',
+          \`pinecone_namespace\` VARCHAR(100) NOT NULL,
+          \`n8n_folder_id\` VARCHAR(64) NULL,
+          \`status\` VARCHAR(32) DEFAULT 'active',
+          \`created_at\` DATETIME DEFAULT CURRENT_TIMESTAMP,
+          \`updated_at\` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          INDEX \`idx_tenant_domain\` (\`allowed_domain\`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      `);
+
+      await connection.query(`
+        INSERT IGNORE INTO \`tenants\` (\`id\`, \`tenant_key\`, \`company_name\`, \`allowed_domain\`, \`primary_contact_name\`, \`primary_contact_email\`, \`industry\`, \`plan_tier\`, \`pinecone_namespace\`, \`status\`)
+        VALUES (1, 'techygeekhub', 'TechyGeekHub', '@techygeekhub.com', 'Cherukuri Bala Rama Krishna', 'cbala@techygeekhub.com', 'Software & AI Consulting', 'enterprise', 'tenant_techygeekhub', 'active');
+      `);
+      // Migration: Drop UNIQUE constraint on allowed_domain so @techygeekhub.com can host multiple tenants (enforced in app logic for others)
+      try {
+        await connection.query('ALTER TABLE `tenants` DROP INDEX `allowed_domain`');
+      } catch (e) {}
+
+      console.log('[DB] Table `tenants` verified and ready.');
+
+      // Ensure `connector_configs` table exists for per-tenant Connectors, Channels, Vector DB & LLM configs
+      await connection.query(`
+        CREATE TABLE IF NOT EXISTS \`connector_configs\` (
+          \`id\` INT AUTO_INCREMENT PRIMARY KEY,
+          \`tenant_id\` INT NOT NULL DEFAULT 1,
+          \`category\` VARCHAR(50) NOT NULL,
+          \`provider\` VARCHAR(64) NOT NULL,
+          \`credential_name\` VARCHAR(255) NOT NULL,
+          \`auth_mode\` VARCHAR(50) DEFAULT 'api_key',
+          \`target_resource\` VARCHAR(255) NULL,
+          \`config_summary\` VARCHAR(255) NULL,
+          \`n8n_credential_id\` VARCHAR(64) NULL,
+          \`n8n_folder_id\` VARCHAR(64) NULL,
+          \`n8n_workflow_id\` VARCHAR(64) NULL,
+          \`status\` VARCHAR(32) DEFAULT 'connected',
+          \`last_synced_at\` DATETIME NULL,
+          \`created_at\` DATETIME DEFAULT CURRENT_TIMESTAMP,
+          \`updated_at\` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          INDEX \`idx_conn_tenant\` (\`tenant_id\`, \`category\`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      `);
+      console.log('[DB] Table `connector_configs` verified and ready.');
 
       // Ensure `quota_settings` table exists automatically
       await connection.query(`
@@ -220,10 +299,43 @@ async function initDatabase() {
   console.error('[DB] Could not establish connection to MySQL after multiple attempts.');
 }
 
-// Validation Helper
+// Validation & Multi-Tenant Helpers
 function isValidCompanyEmail(email) {
   if (!email || typeof email !== 'string') return false;
   return email.trim().toLowerCase().endsWith(COMPANY_DOMAIN);
+}
+
+function normalizeDomain(rawDomain) {
+  const clean = (rawDomain || '').trim().toLowerCase().replace(/^https?:\/\//, '').split('/')[0];
+  if (!clean) return '';
+  return clean.startsWith('@') ? clean : `@${clean}`;
+}
+
+function toTenantKey(companyName) {
+  return (companyName || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 48) || `tenant_${Date.now()}`;
+}
+
+async function resolveTenantForEmail(email) {
+  const cleanEmail = (email || '').trim().toLowerCase();
+  if (!cleanEmail.includes('@')) return null;
+  const emailDomain = `@${cleanEmail.split('@')[1]}`;
+  if (pool) {
+    try {
+      const [rows] = await pool.query(
+        'SELECT * FROM tenants WHERE LOWER(allowed_domain) = ? AND status = "active" LIMIT 1',
+        [emailDomain]
+      );
+      if (rows.length > 0) return rows[0];
+    } catch (e) {}
+  }
+  if (cleanEmail.endsWith(COMPANY_DOMAIN)) {
+    return { id: 1, tenant_key: 'techygeekhub', company_name: 'TechyGeekHub', allowed_domain: COMPANY_DOMAIN, pinecone_namespace: 'tenant_techygeekhub' };
+  }
+  return null;
 }
 
 // -----------------------------------------------------------------------------
@@ -275,16 +387,24 @@ const authHandler = async (req, res) => {
       return res.status(400).json({ success: false, error: 'Missing action parameter (signup, login, reset-password).' });
     }
 
-    // Domain validation check (only check if email is provided, not for list-users)
-    if (email && !isValidCompanyEmail(email)) {
-      return res.status(403).json({
-        success: false,
-        error: `Access restricted: Only official company email addresses (${COMPANY_DOMAIN}) are allowed. Please use your corporate email ID.`,
-      });
-    }
-
     if (!pool) {
       return res.status(503).json({ success: false, error: 'Database service is initializing. Please retry in a few seconds.' });
+    }
+
+    // Multi-tenant domain validation check (skip for tenant management endpoints)
+    const tenantMgmtActions = new Set([
+      'list-tenants', 'add-tenant', 'update-tenant', 'update-tenant-status', 'delete-tenant',
+      'list-connectors', 'save-connector', 'delete-connector', 'sync-connector', 'deploy-workspace', 'google-oauth-start', 'microsoft-oauth-start', 'entra-oauth-start',
+      'browse-connector-files', 'sync-selected-files', 'list-slack-channels', 'save-slack-channel', 'list-provider-models', 'bulk-add-users'
+    ]);
+    if (email && !tenantMgmtActions.has(action)) {
+      const matchedTenant = await resolveTenantForEmail(email);
+      if (!matchedTenant) {
+        return res.status(403).json({
+          success: false,
+          error: `Access restricted: Your email domain is not registered to an active onboarded organization. Contact your Administrator.`,
+        });
+      }
     }
 
   // -------------------------------------------------------------
@@ -369,7 +489,10 @@ const authHandler = async (req, res) => {
 
     try {
       const [rows] = await pool.query(
-        'SELECT id, email, full_name, department, role, otp_code, otp_expires_at FROM user_information WHERE email = ? LIMIT 1',
+        `SELECT u.id, u.email, u.full_name, u.department, u.role, u.tenant_id, t.company_name, u.otp_code, u.otp_expires_at
+         FROM user_information u
+         LEFT JOIN tenants t ON u.tenant_id = t.id
+         WHERE u.email = ? LIMIT 1`,
         [email]
       );
 
@@ -400,6 +523,8 @@ const authHandler = async (req, res) => {
           full_name: user.full_name,
           department: user.department,
           role: user.role || 'technical',
+          tenant_id: user.tenant_id || 1,
+          company_name: user.company_name || 'TechyGeekHub',
           last_login: new Date().toISOString(),
         },
         token,
@@ -414,10 +539,19 @@ const authHandler = async (req, res) => {
   // 3. ADMIN PORTAL: LIST USERS
   // -------------------------------------------------------------
   if (action === 'list-users') {
+    const filterTenantId = query.tenant_id ? Number(query.tenant_id) : null;
     try {
-      const [rows] = await pool.query(
-        'SELECT id, email, full_name, department, role, created_at, last_login FROM user_information ORDER BY id DESC'
-      );
+      const sql = filterTenantId
+        ? `SELECT u.id, u.email, u.full_name, u.department, u.role, u.tenant_id, t.company_name, u.created_at, u.last_login
+           FROM user_information u
+           LEFT JOIN tenants t ON u.tenant_id = t.id
+           WHERE u.tenant_id = ?
+           ORDER BY u.id DESC`
+        : `SELECT u.id, u.email, u.full_name, u.department, u.role, u.tenant_id, t.company_name, u.created_at, u.last_login
+           FROM user_information u
+           LEFT JOIN tenants t ON u.tenant_id = t.id
+           ORDER BY u.id DESC`;
+      const [rows] = filterTenantId ? await pool.query(sql, [filterTenantId]) : await pool.query(sql);
       return res.json({ success: true, users: rows });
     } catch (err) {
       return res.status(500).json({ success: false, error: err.message });
@@ -430,7 +564,8 @@ const authHandler = async (req, res) => {
   if (action === 'add-user') {
     const fullName = (body.full_name || body.fullName || query.full_name || query.fullName || '').trim();
     const department = (body.department || query.department || 'Engineering & IT').trim();
-    const role = (body.role || query.role) === 'admin' ? 'admin' : 'technical';
+    const rawRole = String(body.role || query.role || 'technical').toLowerCase();
+    const role = ['admin', 'hr', 'technical'].includes(rawRole) ? rawRole : 'technical';
 
     if (!email || !fullName) {
       return res.status(400).json({ success: false, error: 'Email and full name are required.' });
@@ -443,9 +578,11 @@ const authHandler = async (req, res) => {
       }
 
       const defaultHash = await bcrypt.hash('TechyGeekHub2026!', 10);
+      const matchedTenant = await resolveTenantForEmail(email);
+      const targetTenantId = body.tenant_id ? Number(body.tenant_id) : (matchedTenant?.id || 1);
       const [result] = await pool.query(
-        'INSERT INTO user_information (email, full_name, department, role, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, NOW(), NOW())',
-        [email, fullName, department, role, defaultHash]
+        'INSERT INTO user_information (email, full_name, department, role, tenant_id, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, NOW(), NOW())',
+        [email, fullName, department, role, targetTenantId, defaultHash]
       );
 
       const newUser = {
@@ -454,6 +591,7 @@ const authHandler = async (req, res) => {
         full_name: fullName,
         department,
         role,
+        tenant_id: targetTenantId,
         created_at: new Date().toISOString(),
         last_login: null,
       };
@@ -492,7 +630,8 @@ const authHandler = async (req, res) => {
   // 5. ADMIN PORTAL: UPDATE USER ROLE
   // -------------------------------------------------------------
   if (action === 'update-user-role') {
-    const role = (body.role || query.role) === 'admin' ? 'admin' : 'technical';
+    const rawRole = String(body.role || query.role || 'technical').toLowerCase();
+    const role = ['admin', 'hr', 'technical'].includes(rawRole) ? rawRole : 'technical';
     if (!email) {
       return res.status(400).json({ success: false, error: 'Email is required.' });
     }
@@ -627,6 +766,719 @@ const authHandler = async (req, res) => {
     } catch (err) {
       return res.status(500).json({ success: false, error: err.message });
     }
+  }
+
+  // -------------------------------------------------------------
+  // 9. MULTI-TENANT: LIST ONBOARDED CUSTOMERS / TENANTS
+  // -------------------------------------------------------------
+  if (action === 'list-tenants') {
+    try {
+      const [rows] = await pool.query(`
+        SELECT
+          t.*,
+          (SELECT COUNT(*) FROM user_information u WHERE u.tenant_id = t.id) AS user_count,
+          (SELECT COUNT(*) FROM connector_configs cc WHERE cc.tenant_id = t.id AND cc.status = 'connected') AS connector_count,
+          (SELECT GROUP_CONCAT(DISTINCT cc.provider) FROM connector_configs cc WHERE cc.tenant_id = t.id AND cc.status = 'connected') AS connected_providers_csv
+        FROM tenants t
+        ORDER BY t.id DESC
+      `);
+      const formatted = rows.map((r) => ({
+        ...r,
+        connected_providers: r.connected_providers_csv ? r.connected_providers_csv.split(',').filter(Boolean) : [],
+      }));
+      return res.json({ success: true, tenants: formatted });
+    } catch (err) {
+      return res.status(500).json({ success: false, error: err.message });
+    }
+  }
+
+  // -------------------------------------------------------------
+  // 9b. BULK PROVISION USERS (PROD)
+  // -------------------------------------------------------------
+  if (action === 'bulk-add-users') {
+    const rows = Array.isArray(body.users) ? body.users : [];
+    const requestedTenantId = Number(body.tenant_id || 1);
+    if (rows.length === 0) {
+      return res.status(400).json({ success: false, error: 'At least one user row is required.' });
+    }
+    try {
+      let addedCount = 0;
+      let skippedCount = 0;
+      const errors = [];
+
+      for (const r of rows) {
+        const rawEmail = String(r.email || '').trim().toLowerCase();
+        const fullName = String(r.full_name || r.name || '').trim() || (rawEmail.split('@')[0] || 'Employee');
+        const department = String(r.department || 'General').trim() || 'General';
+        const role = ['admin', 'hr', 'technical'].includes(String(r.role || '').trim().toLowerCase())
+          ? String(r.role).trim().toLowerCase()
+          : 'technical';
+
+        if (!rawEmail || !rawEmail.includes('@')) {
+          errors.push(`Invalid email: ${rawEmail || '(empty)'}`);
+          continue;
+        }
+        const [existingRows] = await pool.query('SELECT id FROM user_information WHERE email = ? LIMIT 1', [rawEmail]);
+        if (existingRows.length > 0) {
+          skippedCount++;
+          continue;
+        }
+
+        const matchedTenant = await resolveTenantForEmail(rawEmail);
+        if (!matchedTenant) {
+          errors.push(`${rawEmail}: domain not registered to an active tenant`);
+          continue;
+        }
+        const targetTenantId = requestedTenantId && requestedTenantId === Number(matchedTenant.id) ? requestedTenantId : matchedTenant.id;
+        await pool.query(
+          'INSERT INTO user_information (full_name, email, department, role, tenant_id, created_at) VALUES (?, ?, ?, ?, ?, NOW())',
+          [fullName, rawEmail, department, role, targetTenantId]
+        );
+        addedCount++;
+      }
+
+      return res.json({
+        success: true,
+        addedCount,
+        skippedCount,
+        failedCount: errors.length,
+        errors,
+        message: `Bulk import finished: ${addedCount} added, ${skippedCount} already existed${errors.length ? `, ${errors.length} failed` : ''}.`,
+      });
+    } catch (err) {
+      return res.status(500).json({ success: false, error: err.message });
+    }
+  }
+
+  // -------------------------------------------------------------
+  // 10. MULTI-TENANT: ONBOARD NEW CUSTOMER / TENANT
+  // -------------------------------------------------------------
+  if (action === 'add-tenant') {
+    const companyName = (body.company_name || body.companyName || '').trim();
+    const allowedDomain = normalizeDomain(body.allowed_domain || body.allowedDomain || '');
+    const primaryContactName = (body.primary_contact_name || body.primaryContactName || '').trim();
+    const primaryContactEmail = (body.primary_contact_email || body.primaryContactEmail || '').trim().toLowerCase();
+    const industry = (body.industry || 'Technology').trim();
+    const planTier = (body.plan_tier || body.planTier || 'enterprise').trim().toLowerCase();
+    const n8nFolderId = (body.n8n_folder_id || body.n8nFolderId || '').trim() || null;
+    const provisionAdmin = body.provision_admin !== false && body.provisionAdmin !== false;
+
+    if (!companyName || !allowedDomain) {
+      return res.status(400).json({ success: false, error: 'Company Name and Corporate Email Domain are required.' });
+    }
+    if (!/^@[a-z0-9.-]+\.[a-z]{2,}$/i.test(allowedDomain)) {
+      return res.status(400).json({ success: false, error: 'Please enter a valid corporate domain (e.g. @acme.com).' });
+    }
+    if (primaryContactEmail && !primaryContactEmail.endsWith(allowedDomain)) {
+      return res.status(400).json({
+        success: false,
+        error: `Primary Admin Email (${primaryContactEmail}) must belong to the customer's domain (${allowedDomain}).`,
+      });
+    }
+
+    try {
+      if (allowedDomain.toLowerCase() !== '@techygeekhub.com') {
+        const [dup] = await pool.query('SELECT id FROM tenants WHERE LOWER(allowed_domain) = ? LIMIT 1', [allowedDomain]);
+        if (dup.length > 0) {
+          return res.status(409).json({ success: false, error: `A customer with domain ${allowedDomain} is already onboarded.` });
+        }
+      }
+
+      const baseKey = toTenantKey(companyName);
+      const [keyDup] = await pool.query('SELECT id FROM tenants WHERE tenant_key = ? LIMIT 1', [baseKey]);
+      const tenantKey = keyDup.length > 0 ? `${baseKey}_${Date.now().toString().slice(-4)}` : baseKey;
+      const pineconeNamespace = `tenant_${tenantKey}`;
+
+      const [result] = await pool.query(
+        `INSERT INTO tenants (tenant_key, company_name, allowed_domain, primary_contact_name, primary_contact_email, industry, plan_tier, pinecone_namespace, n8n_folder_id, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', NOW(), NOW())`,
+        [tenantKey, companyName, allowedDomain, primaryContactName || null, primaryContactEmail || null, industry, planTier, pineconeNamespace, n8nFolderId]
+      );
+
+      const newTenantId = result.insertId;
+      let provisionedAdmin = null;
+
+      if (provisionAdmin && primaryContactEmail && primaryContactName) {
+        const [existingUser] = await pool.query('SELECT id FROM user_information WHERE email = ? LIMIT 1', [primaryContactEmail]);
+        if (existingUser.length === 0) {
+          const defaultHash = await bcrypt.hash('TechyGeekHub2026!', 10);
+          await pool.query(
+            'INSERT INTO user_information (email, full_name, department, role, tenant_id, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, NOW(), NOW())',
+            [primaryContactEmail, primaryContactName, 'Administration', 'admin', newTenantId, defaultHash]
+          );
+          provisionedAdmin = primaryContactEmail;
+
+          const usernamePrefix = primaryContactEmail.split('@')[0];
+          await dispatchN8nEmailServiceWebhook('account_activation', {
+            event: 'ACCOUNT_ACTIVATION',
+            username: primaryContactEmail,
+            name: primaryContactName,
+            email: primaryContactEmail,
+            full_name: primaryContactName,
+            user_name: usernamePrefix,
+            username_prefix: usernamePrefix,
+            department: 'Administration',
+            role: 'admin',
+            tenant_id: newTenantId,
+            company_name: companyName,
+            created_at: new Date().toISOString(),
+          });
+        }
+      }
+
+      const [createdRows] = await pool.query('SELECT * FROM tenants WHERE id = ? LIMIT 1', [newTenantId]);
+      return res.json({
+        success: true,
+        message: provisionedAdmin
+          ? `Customer ${companyName} onboarded & activation email sent to ${provisionedAdmin}!`
+          : `Customer ${companyName} onboarded successfully!`,
+        tenant: { ...(createdRows[0] || {}), user_count: provisionedAdmin ? 1 : 0 },
+        provisioned_admin: provisionedAdmin,
+      });
+    } catch (err) {
+      return res.status(500).json({ success: false, error: err.message });
+    }
+  }
+
+  // -------------------------------------------------------------
+  // 11. MULTI-TENANT: UPDATE TENANT DETAILS
+  // -------------------------------------------------------------
+  if (action === 'update-tenant') {
+    const tenantId = Number(body.id || query.id);
+    const companyName = (body.company_name || body.companyName || '').trim();
+    const primaryContactName = (body.primary_contact_name || body.primaryContactName || '').trim();
+    const primaryContactEmail = (body.primary_contact_email || body.primaryContactEmail || '').trim().toLowerCase();
+    const industry = (body.industry || 'Technology').trim();
+    const planTier = (body.plan_tier || body.planTier || 'enterprise').trim().toLowerCase();
+
+    if (!tenantId || !companyName) {
+      return res.status(400).json({ success: false, error: 'Tenant ID and Company Name are required.' });
+    }
+    try {
+      await pool.query(
+        `UPDATE tenants
+         SET company_name = ?, primary_contact_name = ?, primary_contact_email = ?, industry = ?, plan_tier = ?, updated_at = NOW()
+         WHERE id = ?`,
+        [companyName, primaryContactName || null, primaryContactEmail || null, industry, planTier, tenantId]
+      );
+      return res.json({ success: true, message: `Customer "${companyName}" updated successfully.` });
+    } catch (err) {
+      return res.status(500).json({ success: false, error: err.message });
+    }
+  }
+
+  // -------------------------------------------------------------
+  // 12. MULTI-TENANT: UPDATE TENANT STATUS (active / suspended)
+  // -------------------------------------------------------------
+  if (action === 'update-tenant-status') {
+    const tenantId = Number(body.id || query.id);
+    const status = (body.status || query.status) === 'suspended' ? 'suspended' : 'active';
+    if (!tenantId) {
+      return res.status(400).json({ success: false, error: 'Tenant ID is required.' });
+    }
+    if (tenantId === 1 && status === 'suspended') {
+      return res.status(400).json({ success: false, error: 'Primary platform tenant cannot be suspended.' });
+    }
+    try {
+      await pool.query('UPDATE tenants SET status = ?, updated_at = NOW() WHERE id = ?', [status, tenantId]);
+      return res.json({ success: true, message: `Tenant status updated to ${status}.` });
+    } catch (err) {
+      return res.status(500).json({ success: false, error: err.message });
+    }
+  }
+
+  // -------------------------------------------------------------
+  // 12. MULTI-TENANT: DELETE TENANT
+  // -------------------------------------------------------------
+  if (action === 'delete-tenant') {
+    const tenantId = Number(body.id || query.id);
+    if (!tenantId) {
+      return res.status(400).json({ success: false, error: 'Tenant ID is required.' });
+    }
+    if (tenantId === 1) {
+      return res.status(400).json({ success: false, error: 'Primary platform tenant cannot be deleted.' });
+    }
+    try {
+      await pool.query('DELETE FROM connector_configs WHERE tenant_id = ?', [tenantId]);
+      await pool.query('DELETE FROM user_information WHERE tenant_id = ?', [tenantId]);
+      await pool.query('DELETE FROM tenants WHERE id = ?', [tenantId]);
+      return res.json({ success: true, message: 'Customer tenant and its associated users removed.' });
+    } catch (err) {
+      return res.status(500).json({ success: false, error: err.message });
+    }
+  }
+
+  // -------------------------------------------------------------
+  // 13. STAGE 2: LIST TENANT CONNECTORS (Sources, Channels, Vector DB, LLM)
+  // -------------------------------------------------------------
+  if (action === 'list-connectors') {
+    const tenantId = Number(query.tenant_id || body.tenant_id || 1);
+    const category = (query.category || body.category || '').trim();
+    try {
+      const sql = category
+        ? 'SELECT * FROM connector_configs WHERE tenant_id = ? AND category = ? ORDER BY id DESC'
+        : 'SELECT * FROM connector_configs WHERE tenant_id = ? ORDER BY id DESC';
+      const [rows] = category ? await pool.query(sql, [tenantId, category]) : await pool.query(sql, [tenantId]);
+      const normalized = (rows || []).map((r) => {
+        let selectedFiles = [];
+        if (r.selected_files_json) {
+          try {
+            selectedFiles = JSON.parse(r.selected_files_json);
+          } catch {}
+        }
+        return { ...r, selected_files: Array.isArray(selectedFiles) ? selectedFiles : [] };
+      });
+      return res.json({ success: true, connectors: normalized, n8n_api_ready: isN8nApiConfigured() });
+    } catch (err) {
+      return res.status(500).json({ success: false, error: err.message });
+    }
+  }
+
+  // -------------------------------------------------------------
+  // 14. STAGE 2: SAVE & PROVISION CONNECTOR IN N8N (Tenant-Named)
+  // -------------------------------------------------------------
+  if (action === 'save-connector') {
+    const existingId = body.id ? Number(body.id) : null;
+    const tenantId = Number(body.tenant_id || 1);
+    const category = (body.category || '').trim(); // 'source_drive' | 'channel' | 'vector_db' | 'llm' | 'embedding'
+    const provider = (body.provider || '').trim().toLowerCase();
+    const authMode = (body.auth_mode || 'api_key').trim().toLowerCase();
+    const targetResource = (body.target_resource || '').trim();
+    const configSummary = (body.config_summary || '').trim();
+    const credentialData = {
+      ...(body.credential_data || {}),
+      ...(targetResource ? { target_resource: targetResource } : {}),
+    };
+
+    if (!category || !provider) {
+      return res.status(400).json({ success: false, error: 'Category and provider are required.' });
+    }
+
+    try {
+      await verifyConnectorCredentials(provider, authMode, credentialData);
+
+      const [tenantRows] = await pool.query('SELECT * FROM tenants WHERE id = ? LIMIT 1', [tenantId]);
+      const tenant = tenantRows[0] || { id: tenantId, company_name: 'TechyGeekHub', tenant_key: 'techygeekhub', pinecone_namespace: 'tenant_techygeekhub' };
+
+      let existingRow = null;
+      if (existingId) {
+        const [exRows] = await pool.query('SELECT * FROM connector_configs WHERE id = ? AND tenant_id = ? LIMIT 1', [existingId, tenantId]);
+        existingRow = exRows[0] || null;
+      }
+
+      // 1. Folder & Workflows are created together when clicking "Deploy AI Workspace"
+      const folderId = tenant.n8n_folder_id || existingRow?.n8n_folder_id || null;
+
+      // 2. Create or Update tenant-named credential in n8n Credential Manager (<CompanyName>_<PROVIDER>)
+      let credResult = {
+        credentialName: buildTenantResourceName(tenant.company_name, provider.toUpperCase()),
+        credentialType: resolveN8nCredentialType(provider, authMode),
+        n8nCredentialId: existingRow?.n8n_credential_id || null,
+        mode: 'local_saved',
+      };
+      try {
+        credResult = existingRow?.n8n_credential_id
+          ? await updateTenantCredential(existingRow.n8n_credential_id, tenant, { provider, authMode, credentialData })
+          : await createTenantCredential(tenant, { provider, authMode, credentialData });
+      } catch (credErr) {
+        console.warn('[n8n Credential Warning]', credErr.message);
+        if (isN8nApiConfigured()) {
+          return res.status(400).json({ success: false, error: `n8n Credential Error: ${credErr.message}` });
+        }
+      }
+
+      const clonedWfId = existingRow?.n8n_workflow_id || null;
+
+      const status = credResult.n8nCredentialId ? 'connected' : 'configured_pending_sync';
+      let savedRecordId = existingRow?.id || null;
+      if (existingRow) {
+        await pool.query(
+          `UPDATE connector_configs
+           SET auth_mode = ?, target_resource = ?, config_summary = ?, n8n_credential_id = ?, n8n_folder_id = ?, n8n_workflow_id = ?, status = ?, updated_at = NOW()
+           WHERE id = ? AND tenant_id = ?`,
+          [authMode, targetResource || null, configSummary || null, credResult.n8nCredentialId, folderId, clonedWfId, status, existingRow.id, tenantId]
+        );
+      } else {
+        const [insertRes] = await pool.query(
+          `INSERT INTO connector_configs
+           (tenant_id, category, provider, credential_name, auth_mode, target_resource, config_summary, n8n_credential_id, n8n_folder_id, n8n_workflow_id, status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())`,
+          [
+            tenantId,
+            category,
+            provider,
+            credResult.credentialName,
+            authMode,
+            targetResource || null,
+            configSummary || null,
+            credResult.n8nCredentialId,
+            folderId,
+            clonedWfId,
+            status,
+          ]
+        );
+        savedRecordId = insertRes.insertId;
+      }
+
+      const [savedRows] = await pool.query('SELECT * FROM connector_configs WHERE id = ? LIMIT 1', [savedRecordId]);
+      return res.json({
+        success: true,
+        connector: savedRows[0],
+        n8n_api_ready: isN8nApiConfigured(),
+        message: credResult.n8nCredentialId
+          ? `${existingRow ? 'Updated' : 'Connected'} ${credResult.credentialName} in n8n.`
+          : `Saved ${credResult.credentialName} locally (add N8N_API_KEY in .env to push live to n8n).`,
+      });
+    } catch (err) {
+      return res.status(500).json({ success: false, error: err.message });
+    }
+  }
+
+  // -------------------------------------------------------------
+  // 15. STAGE 2: DELETE CONNECTOR
+  // -------------------------------------------------------------
+  if (action === 'delete-connector') {
+    const connId = Number(body.id || query.id);
+    const tenantId = Number(body.tenant_id || query.tenant_id || 1);
+    if (!connId) {
+      return res.status(400).json({ success: false, error: 'Connector ID is required.' });
+    }
+    try {
+      const [rows] = await pool.query('SELECT * FROM connector_configs WHERE id = ? AND tenant_id = ? LIMIT 1', [connId, tenantId]);
+      if (rows[0]?.n8n_credential_id) {
+        await deleteTenantCredential(rows[0].n8n_credential_id);
+      }
+      await pool.query('DELETE FROM connector_configs WHERE id = ? AND tenant_id = ?', [connId, tenantId]);
+      return res.json({ success: true, message: 'Connector disconnected and removed.' });
+    } catch (err) {
+      return res.status(500).json({ success: false, error: err.message });
+    }
+  }
+
+  // -------------------------------------------------------------
+  // 16. STAGE 2: SYNC / TEST CONNECTOR
+  // -------------------------------------------------------------
+  if (action === 'sync-connector') {
+    const connId = Number(body.id || query.id);
+    const tenantId = Number(body.tenant_id || query.tenant_id || 1);
+    if (!connId) {
+      return res.status(400).json({ success: false, error: 'Connector ID is required.' });
+    }
+    try {
+      await pool.query('UPDATE connector_configs SET last_synced_at = NOW(), updated_at = NOW() WHERE id = ? AND tenant_id = ?', [connId, tenantId]);
+      return res.json({ success: true, message: 'Connector sync timestamp updated.' });
+    } catch (err) {
+      return res.status(500).json({ success: false, error: err.message });
+    }
+  }
+
+  if (action === 'browse-connector-files') {
+    const connId = Number(body.id || query.id);
+    const tenantId = Number(body.tenant_id || query.tenant_id || 1);
+    const folderId = String(body.folder_id || query.folder_id || '').trim();
+    if (!connId) {
+      return res.status(400).json({ success: false, error: 'Connector ID is required.' });
+    }
+    try {
+      const [rows] = await pool.query('SELECT * FROM connector_configs WHERE id = ? AND tenant_id = ? LIMIT 1', [connId, tenantId]);
+      const conn = rows[0];
+      if (!conn) {
+        return res.status(404).json({ success: false, error: 'Connector not found.' });
+      }
+      const listing = await browseConnectorFiles(conn, folderId);
+      return res.json({ success: true, ...listing });
+    } catch (err) {
+      return res.status(400).json({ success: false, error: err.message });
+    }
+  }
+
+  if (action === 'sync-selected-files') {
+    const connId = Number(body.id || query.id);
+    const tenantId = Number(body.tenant_id || query.tenant_id || 1);
+    const files = Array.isArray(body.files) ? body.files : [];
+    if (!connId) {
+      return res.status(400).json({ success: false, error: 'Connector ID is required.' });
+    }
+    try {
+      const [tenantRows] = await pool.query('SELECT * FROM tenants WHERE id = ? LIMIT 1', [tenantId]);
+      const tenant = tenantRows[0] || { id: tenantId, company_name: 'TechyGeekHub' };
+      const [connRows] = await pool.query('SELECT * FROM connector_configs WHERE id = ? AND tenant_id = ? LIMIT 1', [connId, tenantId]);
+      const conn = connRows[0];
+      if (!conn) {
+        return res.status(404).json({ success: false, error: 'Connector not found.' });
+      }
+      const cleanSelected = files.map((f) => ({
+        id: f.id,
+        name: f.name,
+        mimeType: f.mimeType || '',
+        parentFolderId: f.parentFolderId || 'root',
+      }));
+      const fileListText = cleanSelected.map((f) => f.name).slice(0, 3).join(', ') + (cleanSelected.length > 3 ? ` +${cleanSelected.length - 3} more` : '');
+      const summary = `${conn.provider} (${conn.auth_mode}) • Selected: ${fileListText}`;
+      await pool.query(
+        'UPDATE connector_configs SET config_summary = ?, selected_files_json = ?, last_synced_at = NOW(), updated_at = NOW() WHERE id = ? AND tenant_id = ?',
+        [summary, JSON.stringify(cleanSelected), connId, tenantId]
+      ).catch(async () => {
+        await pool.query('ALTER TABLE connector_configs ADD COLUMN selected_files_json LONGTEXT NULL').catch(() => {});
+        await pool.query(
+          'UPDATE connector_configs SET config_summary = ?, selected_files_json = ?, last_synced_at = NOW(), updated_at = NOW() WHERE id = ? AND tenant_id = ?',
+          [summary, JSON.stringify(cleanSelected), connId, tenantId]
+        );
+      });
+
+      let result = { mode: 'db_saved', syncedCount: cleanSelected.length, message: `Saved ${cleanSelected.length} selected file(s).` };
+      try {
+        result = await syncSelectedFilesToPinecone(tenant, conn, files);
+      } catch (n8nErr) {
+        result.warning = n8nErr.message;
+      }
+      return res.json({ success: true, selected_files: cleanSelected, ...result });
+    } catch (err) {
+      return res.status(400).json({ success: false, error: err.message });
+    }
+  }
+
+  // -------------------------------------------------------------
+  // 17. STAGE 3: DEPLOY & ACTIVATE ALL 4 TENANT WORKFLOWS IN N8N
+  // -------------------------------------------------------------
+  if (action === 'deploy-workspace') {
+    const tenantId = Number(body.tenant_id || query.tenant_id || 1);
+    try {
+      const [tenantRows] = await pool.query('SELECT * FROM tenants WHERE id = ? LIMIT 1', [tenantId]);
+      const tenant = tenantRows[0];
+      if (!tenant) {
+        return res.status(404).json({ success: false, error: 'Customer tenant not found.' });
+      }
+      const [allConnectors] = await pool.query('SELECT * FROM connector_configs WHERE tenant_id = ? ORDER BY id DESC', [tenantId]);
+      const selectedIds = Array.isArray(body.selected_connector_ids)
+        ? new Set(body.selected_connector_ids.map((id) => Number(id)))
+        : null;
+      const connectors = selectedIds && selectedIds.size > 0
+        ? allConnectors.filter((c) => selectedIds.has(Number(c.id)) || c.category === 'hrms')
+        : allConnectors;
+      const deployment = await deployTenantWorkflows(tenant, connectors);
+
+      if (deployment.folderId && deployment.folderId !== tenant.n8n_folder_id) {
+        await pool.query('UPDATE tenants SET n8n_folder_id = ? WHERE id = ?', [deployment.folderId, tenantId]);
+      }
+
+      return res.json({
+        success: true,
+        ...deployment,
+        message: `Deployed ${deployment.workflows.length} workflows into ${deployment.folderName}!`,
+      });
+    } catch (err) {
+      return res.status(500).json({ success: false, error: err.message });
+    }
+  }
+
+  // -------------------------------------------------------------
+  // 18. GOOGLE DRIVE OAUTH2 POPUP START
+  // -------------------------------------------------------------
+  if (action === 'entra-oauth-start') {
+    const clientId = (process.env.AZURE_AD_CLIENT_ID || process.env.AZURE_CLIENT_ID || '').trim();
+    const clientSecret = (process.env.AZURE_AD_CLIENT_SECRET || process.env.AZURE_CLIENT_SECRET || '').trim();
+    const azureTenantId = (process.env.AZURE_AD_TENANT_ID || process.env.AZURE_TENANT_ID || 'common').trim() || 'common';
+    if (!clientId || !clientSecret) {
+      return res.status(400).json({
+        success: false,
+        error: 'Microsoft Entra ID SSO is not configured yet. Add AZURE_AD_CLIENT_ID and AZURE_AD_CLIENT_SECRET in .env, or sign in using 6-digit Email OTP.',
+      });
+    }
+    const origin = (body.origin || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '');
+    const redirectUri = `${origin}/api/oauth/entra/callback`;
+    const state = `entra_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    pendingMicrosoftOAuth.set(state, {
+      provider: 'entra_login',
+      azureTenantId,
+      clientId,
+      clientSecret,
+      redirectUri,
+      scopes: 'openid profile email User.Read',
+      createdAt: Date.now(),
+    });
+    const authUrl = buildMicrosoftOAuthUrl({
+      clientId,
+      tenantId: azureTenantId,
+      redirectUri,
+      state,
+      scopes: 'openid profile email User.Read',
+      provider: 'teams',
+    });
+    return res.json({ success: true, authUrl, redirectUri });
+  }
+
+  if (action === 'microsoft-oauth-start') {
+    const tenantId = Number(body.tenant_id || 1);
+    const existingId = body.id ? Number(body.id) : null;
+    const msProvider = (body.provider || 'sharepoint').trim() === 'teams' ? 'teams' : 'sharepoint';
+    const folderId = (body.folder_id || 'root').trim();
+    const targetResource = (body.target_resource || '').trim();
+    const subdomain = (body.subdomain || '').trim();
+    const azureTenantId = (body.azure_tenant_id || 'common').trim() || 'common';
+    const clientId = (body.client_id || '').trim();
+    const clientSecret = (body.client_secret || '').trim();
+    const defaultScopes = msProvider === 'teams'
+      ? 'openid offline_access User.Read Chat.ReadWrite'
+      : 'Sites.Read.All Files.Read.All offline_access';
+    const scopes = (body.scopes || defaultScopes).trim();
+    const origin = (body.origin || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '');
+    const redirectUri = `${origin}/api/oauth/microsoft/callback`;
+
+    if ((msProvider === 'sharepoint' && !subdomain) || !clientId || !clientSecret) {
+      return res.status(400).json({
+        success: false,
+        error: msProvider === 'teams'
+          ? 'Azure Tenant ID, Teams App Client ID, and Client Secret are required.'
+          : 'SharePoint Subdomain, Client ID, and Client Secret are required.',
+      });
+    }
+
+    const state = `ms_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    pendingMicrosoftOAuth.set(state, {
+      tenantId,
+      existingId,
+      provider: msProvider,
+      folderId,
+      targetResource,
+      subdomain,
+      azureTenantId,
+      clientId,
+      clientSecret,
+      scopes,
+      redirectUri,
+      createdAt: Date.now(),
+    });
+    const authUrl = buildMicrosoftOAuthUrl({ clientId, tenantId: azureTenantId, redirectUri, state, scopes, subdomain, provider: msProvider });
+    return res.json({ success: true, authUrl, redirectUri });
+  }
+
+  if (action === 'list-slack-channels') {
+    const connId = Number(body.id || query.id || 0);
+    const tenantId = Number(body.tenant_id || query.tenant_id || 1);
+    const token = String(body.token || body.secret || '').trim();
+    try {
+      if (connId) {
+        const [rows] = await pool.query('SELECT * FROM connector_configs WHERE id = ? AND tenant_id = ? LIMIT 1', [connId, tenantId]);
+        const conn = rows[0];
+        if (!conn) return res.status(404).json({ success: false, error: 'Slack connector not found.' });
+        const channels = await browseSlackChannels(conn);
+        return res.json({ success: true, channels });
+      }
+      if (!token) {
+        return res.status(400).json({ success: false, error: 'Slack connector ID or Bot Token is required.' });
+      }
+      const slRes = await fetch(
+        'https://slack.com/api/conversations.list?types=public_channel,private_channel&exclude_archived=true&limit=200',
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      const slData = await slRes.json().catch(() => ({}));
+      if (!slData.ok) {
+        return res.status(400).json({ success: false, error: `Slack API error: ${slData.error || 'invalid_auth'}` });
+      }
+      const channels = (slData.channels || []).map((ch) => ({
+        id: ch.id,
+        name: ch.name,
+        is_private: Boolean(ch.is_private),
+      }));
+      return res.json({ success: true, channels });
+    } catch (err) {
+      return res.status(400).json({ success: false, error: err.message });
+    }
+  }
+
+  if (action === 'save-slack-channel') {
+    const connId = Number(body.id || query.id);
+    const tenantId = Number(body.tenant_id || query.tenant_id || 1);
+    const channel = String(body.channel || '').trim();
+    if (!connId || !channel) {
+      return res.status(400).json({ success: false, error: 'Connector ID and Slack channel are required.' });
+    }
+    try {
+      await pool.query(
+        'UPDATE connector_configs SET target_resource = ?, config_summary = ?, updated_at = NOW() WHERE id = ? AND tenant_id = ?',
+        [channel, `Slack (bot_token) • Channel: ${channel}`, connId, tenantId]
+      );
+      return res.json({ success: true, channel, message: `Bound Slack channel ${channel} successfully.` });
+    } catch (err) {
+      return res.status(500).json({ success: false, error: err.message });
+    }
+  }
+
+  if (action === 'list-provider-models') {
+    const provider = String(body.provider || '').trim();
+    const secret = String(body.secret || body.apiKey || '').trim();
+    if (!provider || !secret) {
+      return res.status(400).json({ success: false, error: 'Provider and API key are required to load live models.' });
+    }
+    try {
+      let models = [];
+      if (provider === 'gemini' || provider === 'gemini_embed') {
+        const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(secret)}`);
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d?.error?.message || `Gemini API error (${r.status})`);
+        models = (d.models || [])
+          .filter((m) => {
+            const methods = m.supportedGenerationMethods || [];
+            return provider === 'gemini_embed' ? methods.includes('embedContent') : methods.includes('generateContent');
+          })
+          .map((m) => ({ value: m.name, label: `${m.displayName || m.name} (${m.name})` }));
+      } else if (provider === 'openai' || provider === 'openai_embed') {
+        const r = await fetch('https://api.openai.com/v1/models', { headers: { Authorization: `Bearer ${secret}` } });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d?.error?.message || `OpenAI API error (${r.status})`);
+        models = (d.data || [])
+          .filter((m) => (provider === 'openai_embed' ? m.id.includes('embedding') : m.id.startsWith('gpt-') || m.id.startsWith('o')))
+          .sort((a, b) => a.id.localeCompare(b.id))
+          .map((m) => ({ value: m.id, label: m.id }));
+      } else if (provider === 'claude') {
+        const r = await fetch('https://api.anthropic.com/v1/models', {
+          headers: { 'x-api-key': secret, 'anthropic-version': '2023-06-01' },
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d?.error?.message || `Anthropic API error (${r.status})`);
+        models = (d.data || []).map((m) => ({ value: m.id, label: `${m.display_name || m.id} (${m.id})` }));
+      } else if (provider === 'mistral' || provider === 'mistral_embed') {
+        const r = await fetch('https://api.mistral.ai/v1/models', { headers: { Authorization: `Bearer ${secret}` } });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d?.message || `Mistral API error (${r.status})`);
+        models = (d.data || [])
+          .filter((m) => (provider === 'mistral_embed' ? m.id.includes('embed') : !m.id.includes('embed')))
+          .map((m) => ({ value: m.id, label: m.id }));
+      } else if (provider === 'openrouter') {
+        const r = await fetch('https://openrouter.ai/api/v1/models', { headers: { Authorization: `Bearer ${secret}` } });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d?.error?.message || `OpenRouter API error (${r.status})`);
+        models = (d.data || []).slice(0, 120).map((m) => ({ value: m.id, label: `${m.name || m.id} (${m.id})` }));
+      } else if (provider === 'cohere_embed') {
+        const r = await fetch('https://api.cohere.com/v1/models', { headers: { Authorization: `Bearer ${secret}` } });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d?.message || `Cohere API error (${r.status})`);
+        models = (d.models || []).map((m) => ({ value: m.name, label: m.name }));
+      }
+      return res.json({ success: true, models });
+    } catch (err) {
+      return res.status(400).json({ success: false, error: err.message });
+    }
+  }
+
+  if (action === 'google-oauth-start') {
+    const tenantId = Number(body.tenant_id || 1);
+    const existingId = body.id ? Number(body.id) : null;
+    const folderId = (body.folder_id || '').trim();
+    const clientId = (body.client_id || process.env.GOOGLE_OAUTH_CLIENT_ID || '').trim();
+    const clientSecret = (body.client_secret || process.env.GOOGLE_OAUTH_CLIENT_SECRET || '').trim();
+    const origin = (body.origin || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '');
+    const redirectUri = `${origin}/api/oauth/google/callback`;
+
+    if (!clientId || !clientSecret) {
+      return res.status(400).json({ success: false, error: 'Google OAuth2 Client ID and Client Secret are required.' });
+    }
+
+    const state = `g_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    pendingGoogleOAuth.set(state, { tenantId, existingId, folderId, clientId, clientSecret, redirectUri, createdAt: Date.now() });
+    const authUrl = buildGoogleOAuthUrl({ clientId, redirectUri, state });
+    return res.json({ success: true, authUrl, redirectUri });
   }
 
   // SIGNUP
@@ -871,9 +1723,11 @@ const quotaHandler = async (req, res) => {
 
     if (action === 'reset-user') {
       const empName = (req.body?.employeeName || req.query.user || '').trim();
+      const empEmail = (req.body?.employeeEmail || req.query.email || '').trim();
       if (empName) {
         resets[empName.toLowerCase()] = {
           employeeName: empName,
+          email: empEmail,
           resetAt: new Date().toISOString(),
           timestamp: Date.now(),
         };
@@ -932,11 +1786,15 @@ const quotaHandler = async (req, res) => {
         return false;
       };
 
-      // Find user-specific reset timestamp if any
+      // Find user-specific reset timestamp strictly for this user
       let empResetTime = 0;
       for (const [key, resetObj] of Object.entries(resets || {})) {
         const k = key.toLowerCase();
-        const isMatch = checkFuzzyMatch(targetName, k) || (targetEmail && (k === targetEmail || k.includes(targetEmail)));
+        const rName = String(resetObj?.employeeName || '').trim().toLowerCase();
+        const rEmail = String(resetObj?.email || '').trim().toLowerCase();
+        const isMatch =
+          (targetEmail && ((rEmail && rEmail === targetEmail) || k === targetEmail)) ||
+          (targetName && (k === targetName || (rName && rName === targetName)));
         if (isMatch) {
           const t = resetObj.timestamp || (resetObj.resetAt ? new Date(resetObj.resetAt).getTime() : 0);
           if (t > empResetTime) empResetTime = t;
@@ -1016,6 +1874,280 @@ const quotaHandler = async (req, res) => {
 
 app.all('/api/quota', quotaHandler);
 app.all('/api/quota.php', quotaHandler);
+
+// -----------------------------------------------------------------------------
+// MICROSOFT ENTRA ID LOGIN CALLBACK
+// -----------------------------------------------------------------------------
+app.get('/api/oauth/entra/callback', async (req, res) => {
+  const { code, state, error, error_description } = req.query;
+  res.setHeader('Content-Type', 'text/html');
+
+  if (error) {
+    return res.send(renderOAuthPopupResultHtml({
+      success: false,
+      message: `Microsoft Entra sign-in denied: ${error_description || error}`,
+      eventType: 'TGH_ENTRA_LOGIN_DONE',
+      title: 'Microsoft Entra ID Sign-In',
+    }));
+  }
+
+  const pending = pendingMicrosoftOAuth.get(String(state || ''));
+  if (!pending || pending.provider !== 'entra_login') {
+    return res.send(renderOAuthPopupResultHtml({
+      success: false,
+      message: 'Entra sign-in session expired. Please try again.',
+      eventType: 'TGH_ENTRA_LOGIN_DONE',
+      title: 'Microsoft Entra ID Sign-In',
+    }));
+  }
+  pendingMicrosoftOAuth.delete(String(state));
+
+  try {
+    const tokenRes = await fetch(`https://login.microsoftonline.com/${encodeURIComponent(pending.azureTenantId)}/oauth2/v2.0/token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: pending.clientId,
+        client_secret: pending.clientSecret,
+        code: String(code || ''),
+        redirect_uri: pending.redirectUri,
+        grant_type: 'authorization_code',
+        scope: pending.scopes,
+      }),
+    });
+    const tokenData = await tokenRes.json().catch(() => ({}));
+    if (!tokenRes.ok || !tokenData.access_token) {
+      throw new Error(tokenData.error_description || tokenData.error || 'Failed to verify Microsoft Entra token.');
+    }
+    const meRes = await fetch('https://graph.microsoft.com/v1.0/me', {
+      headers: { Authorization: `Bearer ${tokenData.access_token}` },
+    });
+    const me = await meRes.json().catch(() => ({}));
+    const msEmail = String(me.mail || me.userPrincipalName || '').trim().toLowerCase();
+    if (!msEmail) throw new Error('Could not read your corporate email from Microsoft Entra ID.');
+
+    const [uRows] = await pool.query(
+      `SELECT u.id, u.email, u.full_name, u.department, u.role, u.tenant_id, t.company_name, t.status AS tenant_status
+       FROM user_information u
+       LEFT JOIN tenants t ON t.id = u.tenant_id
+       WHERE u.email = ? LIMIT 1`,
+      [msEmail]
+    );
+    const user = uRows[0];
+    if (!user) {
+      throw new Error(`Account ${msEmail} is not provisioned yet. Please ask your Administrator to add your account.`);
+    }
+    if (user.tenant_status && user.tenant_status !== 'active') {
+      throw new Error('Your organization account is currently suspended.');
+    }
+    await pool.query('UPDATE user_information SET last_login = NOW() WHERE id = ?', [user.id]);
+
+    const sessionUser = {
+      id: user.id,
+      email: user.email,
+      full_name: user.full_name,
+      department: user.department,
+      role: user.role || 'technical',
+      tenant_id: user.tenant_id || 1,
+      company_name: user.company_name || 'Organization',
+      last_login: new Date().toISOString(),
+    };
+    const token = Buffer.from(JSON.stringify({ id: user.id, email: user.email, role: user.role, ts: Date.now() })).toString('base64');
+
+    return res.send(`<!DOCTYPE html><html><head><title>Microsoft Entra ID Sign-In</title></head><body style="font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;background:#0f172a;color:#e2e8f0;"><div style="text-align:center"><h2 style="color:#34d399">✓ Signed in with Microsoft Entra ID</h2><p>Completing sign-in for ${sessionUser.email}...</p></div><script>if(window.opener){window.opener.postMessage(${JSON.stringify({ type: 'TGH_ENTRA_LOGIN_DONE', success: true, user: sessionUser, token })}, '*');}setTimeout(function(){window.close();},600);</script></body></html>`);
+  } catch (err) {
+    return res.send(renderOAuthPopupResultHtml({
+      success: false,
+      message: err.message || 'Microsoft Entra ID sign-in failed.',
+      eventType: 'TGH_ENTRA_LOGIN_DONE',
+      title: 'Microsoft Entra ID Sign-In',
+    }));
+  }
+});
+
+// -----------------------------------------------------------------------------
+// MICROSOFT SHAREPOINT OAUTH2 CALLBACK
+// -----------------------------------------------------------------------------
+app.get('/api/oauth/microsoft/callback', async (req, res) => {
+  const { code, state, error, error_description } = req.query;
+  res.setHeader('Content-Type', 'text/html');
+
+  if (error) {
+    return res.send(renderOAuthPopupResultHtml({
+      success: false,
+      message: `Microsoft OAuth denied: ${error_description || error}`,
+      eventType: 'TGH_MICROSOFT_OAUTH_DONE',
+      title: 'Microsoft SharePoint Authorization',
+    }));
+  }
+
+  const pending = pendingMicrosoftOAuth.get(String(state || ''));
+  if (!pending) {
+    return res.send(renderOAuthPopupResultHtml({
+      success: false,
+      message: 'OAuth session expired or invalid. Please try again.',
+      eventType: 'TGH_MICROSOFT_OAUTH_DONE',
+      title: 'Microsoft SharePoint Authorization',
+    }));
+  }
+  pendingMicrosoftOAuth.delete(String(state));
+
+  try {
+    const msProvider = pending.provider === 'teams' ? 'teams' : 'sharepoint';
+    const msTitle = msProvider === 'teams' ? 'Microsoft Teams Authorization' : 'Microsoft SharePoint Authorization';
+    const { tokenData, cleanFolderId, cleanSubdomain, siteName } = await exchangeAndVerifyMicrosoftOAuth({
+      code: String(code || ''),
+      clientId: pending.clientId,
+      clientSecret: pending.clientSecret,
+      tenantId: pending.azureTenantId,
+      redirectUri: pending.redirectUri,
+      subdomain: pending.subdomain,
+      folderId: pending.folderId,
+      scopes: pending.scopes,
+      provider: msProvider,
+    });
+
+    const [tenantRows] = await pool.query('SELECT * FROM tenants WHERE id = ? LIMIT 1', [pending.tenantId]);
+    const tenant = tenantRows[0] || { id: pending.tenantId, company_name: 'TechyGeekHub', pinecone_namespace: 'tenant_techygeekhub' };
+    const folderId = tenant.n8n_folder_id || null;
+
+    const credPayload = {
+      subdomain: cleanSubdomain,
+      azureTenantId: pending.azureTenantId,
+      clientId: pending.clientId,
+      clientSecret: pending.clientSecret,
+      scopes: pending.scopes,
+      oauthTokenData: {
+        access_token: tokenData.access_token,
+        refresh_token: tokenData.refresh_token || '',
+        token_type: tokenData.token_type || 'Bearer',
+        scope: tokenData.scope || pending.scopes || (msProvider === 'teams' ? 'openid offline_access User.Read Chat.ReadWrite' : 'Sites.Read.All Files.Read.All offline_access'),
+      },
+    };
+
+    const credResult = await createTenantCredential(tenant, {
+      provider: msProvider,
+      authMode: 'oauth2',
+      credentialData: credPayload,
+    });
+
+    const connCategory = msProvider === 'teams' ? 'channel' : 'source_drive';
+    const connTarget = msProvider === 'teams' ? (pending.targetResource || '') : (cleanFolderId || 'root');
+    const connSummary = msProvider === 'teams'
+      ? `Microsoft Teams OAuth2 (${siteName}${pending.targetResource ? ` • ${pending.targetResource}` : ' • All Chats'})`
+      : `Microsoft SharePoint OAuth2 (${cleanSubdomain}.sharepoint.com • ${siteName})`;
+
+    await pool.query(
+      `INSERT INTO connector_configs
+        (tenant_id, category, provider, credential_name, auth_mode, target_resource, config_summary, n8n_credential_id, n8n_folder_id, status, last_synced_at)
+       VALUES (?, ?, ?, ?, 'oauth2', ?, ?, ?, ?, 'connected', NOW())
+       ON DUPLICATE KEY UPDATE
+        auth_mode = 'oauth2',
+        target_resource = VALUES(target_resource),
+        config_summary = VALUES(config_summary),
+        n8n_credential_id = COALESCE(VALUES(n8n_credential_id), n8n_credential_id),
+        n8n_folder_id = COALESCE(VALUES(n8n_folder_id), n8n_folder_id),
+        status = 'connected',
+        last_synced_at = NOW()`,
+      [
+        pending.tenantId,
+        connCategory,
+        msProvider,
+        credResult.credentialName,
+        connTarget,
+        connSummary,
+        credResult.n8nCredentialId,
+        folderId,
+      ]
+    );
+
+    return res.send(renderOAuthPopupResultHtml({
+      success: true,
+      message: `Microsoft SharePoint authorized & verified for ${siteName}!`,
+      eventType: 'TGH_MICROSOFT_OAUTH_DONE',
+      title: 'Microsoft SharePoint Authorization',
+      successTitle: '✓ SharePoint Connected',
+    }));
+  } catch (err) {
+    return res.send(renderOAuthPopupResultHtml({
+      success: false,
+      message: err.message || 'Microsoft SharePoint OAuth failed.',
+      eventType: 'TGH_MICROSOFT_OAUTH_DONE',
+      title: 'Microsoft SharePoint Authorization',
+    }));
+  }
+});
+
+// -----------------------------------------------------------------------------
+// GOOGLE DRIVE OAUTH2 CALLBACK
+// -----------------------------------------------------------------------------
+app.get('/api/oauth/google/callback', async (req, res) => {
+  const { code, state, error } = req.query;
+  res.setHeader('Content-Type', 'text/html');
+
+  if (error) {
+    return res.send(renderOAuthPopupResultHtml({ success: false, message: `Google OAuth denied: ${error}` }));
+  }
+
+  const pending = pendingGoogleOAuth.get(String(state || ''));
+  if (!pending) {
+    return res.send(renderOAuthPopupResultHtml({ success: false, message: 'OAuth session expired or invalid. Please try again.' }));
+  }
+  pendingGoogleOAuth.delete(String(state));
+
+  try {
+    const { tokenData, cleanFolderId, folderName } = await exchangeAndVerifyGoogleOAuth({
+      code: String(code || ''),
+      clientId: pending.clientId,
+      clientSecret: pending.clientSecret,
+      redirectUri: pending.redirectUri,
+      folderId: pending.folderId,
+    });
+
+    const [tenantRows] = await pool.query('SELECT * FROM tenants WHERE id = ? LIMIT 1', [pending.tenantId]);
+    const tenant = tenantRows[0] || { id: pending.tenantId, company_name: 'TechyGeekHub', pinecone_namespace: 'tenant_techygeekhub' };
+    const folderId = tenant.n8n_folder_id || null;
+
+    const credPayload = {
+      clientId: pending.clientId,
+      clientSecret: pending.clientSecret,
+      oauthTokenData: {
+        access_token: tokenData.access_token,
+        refresh_token: tokenData.refresh_token || '',
+        token_type: tokenData.token_type || 'Bearer',
+        scope: tokenData.scope || 'https://www.googleapis.com/auth/drive.readonly',
+      },
+    };
+
+    const credResult = await createTenantCredential(tenant, {
+      provider: 'google_drive',
+      authMode: 'oauth2',
+      credentialData: credPayload,
+    });
+
+    await pool.query(
+      `INSERT INTO connector_configs
+       (tenant_id, category, provider, credential_name, auth_mode, target_resource, config_summary, n8n_credential_id, n8n_folder_id, status, created_at, updated_at)
+       VALUES (?, 'source_drive', 'google_drive', ?, 'oauth2', ?, ?, ?, ?, ?, NOW(), NOW())`,
+      [
+        pending.tenantId,
+        credResult.credentialName,
+        cleanFolderId || null,
+        `Google Drive OAuth2 (${folderName || 'Verified'})`,
+        credResult.n8nCredentialId,
+        folderId,
+        credResult.n8nCredentialId ? 'connected' : 'configured_pending_sync',
+      ]
+    );
+
+    return res.send(renderOAuthPopupResultHtml({
+      success: true,
+      message: `Verified folder "${folderName || 'Google Drive'}" and created ${credResult.credentialName}!`,
+    }));
+  } catch (err) {
+    return res.send(renderOAuthPopupResultHtml({ success: false, message: err.message }));
+  }
+});
 
 // -----------------------------------------------------------------------------
 // N8N CORS PROXY (Enables seamless queries to n8n webhook without browser CORS)

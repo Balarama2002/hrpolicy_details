@@ -90,15 +90,20 @@ export function getEmployeeQuotaResets() {
  * Admin action: Resets an employee's quota usage for today
  * Usage starts fresh from 0, and any alert cooldown is cleared.
  */
-export function resetEmployeeQuota(employeeName) {
+export function resetEmployeeQuota(employeeName, employeeEmail = '') {
   try {
     const resets = getEmployeeQuotaResets();
-    const key = employeeName.trim().toLowerCase();
+    const cleanName = String(employeeName || '').trim();
+    const cleanEmail = String(employeeEmail || '').trim();
+    const key = cleanName.toLowerCase();
+    if (!key) return;
+
     const todayStr = new Date().toISOString().slice(0, 10);
     const nowIso = new Date().toISOString();
 
     resets[key] = {
-      employeeName: employeeName.trim(),
+      employeeName: cleanName,
+      email: cleanEmail,
       resetAt: nowIso,
       resetTimestamp: Date.now(),
       dateStr: todayStr,
@@ -114,8 +119,9 @@ export function resetEmployeeQuota(employeeName) {
     recordAlertHistory({
       id: 'reset_' + Date.now(),
       event: 'QUOTA_RESET',
-      employeeName: employeeName.trim(),
-      summary: `Admin manually reset daily quota for ${employeeName.trim()}. Usage counter reset to 0.`,
+      employeeName: cleanName,
+      employeeEmail: cleanEmail,
+      summary: `Admin manually reset daily quota for ${cleanName}. Usage counter reset to 0.`,
       timestamp: nowIso,
       status: 'Quota Reset by Admin',
       success: true,
@@ -124,11 +130,11 @@ export function resetEmployeeQuota(employeeName) {
     fetch('/api/quota.php?action=reset-user', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ employeeName: employeeName.trim() }),
+      body: JSON.stringify({ employeeName: cleanName, employeeEmail: cleanEmail }),
     }).catch(() => {});
 
     if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('quota_reset_updated', { detail: { employeeName, nowIso } }));
+      window.dispatchEvent(new CustomEvent('quota_reset_updated', { detail: { employeeName: cleanName, employeeEmail: cleanEmail, nowIso } }));
     }
   } catch (e) {
     console.error('Failed to reset quota for employee:', e);
@@ -282,6 +288,69 @@ export async function dispatchTeamsQuotaAlert(alertData, webhookUrl = DEFAULT_QU
 }
 
 /**
+ * Dispatches a Microsoft Teams chat notification to the specific employee
+ * when an Admin resets their daily quota.
+ */
+export async function dispatchTeamsQuotaResetNotification(resetData, webhookUrl = DEFAULT_QUOTA_CONFIG.teamsWebhookUrl) {
+  const targetUrl = getProxiedUrl(webhookUrl);
+  const empName = String(resetData?.employeeName || '').trim();
+  const empEmail = String(resetData?.employeeEmail || '').trim();
+  const queryLimit = Number(resetData?.queryLimit || DEFAULT_QUOTA_CONFIG.dailyMessageLimit);
+  const tokenLimit = Number(resetData?.tokenLimit || DEFAULT_QUOTA_CONFIG.dailyTokenLimit);
+
+  const payload = {
+    event: 'QUOTA_RESET',
+    alertType: 'QUOTA_RESET_NOTIFICATION',
+    severity: 'INFO',
+    notifyUserDirectly: true,
+    employeeName: empName,
+    employeeEmail: empEmail,
+    department: resetData?.department || 'Engineering & IT',
+    todayQueries: 0,
+    queryLimit,
+    queryPercentage: 0,
+    todayTokens: 0,
+    tokenLimit,
+    tokenPercentage: 0,
+    exceededMetric: 'none',
+    date: resetData?.dateStr || new Date().toISOString().slice(0, 10),
+    timestamp: new Date().toISOString(),
+    channel: 'Microsoft Teams',
+    summary: `✅ Quota Reset: ${empName}'s daily AI quota has been reset to 0 by Admin (${queryLimit} queries / ${tokenLimit.toLocaleString()} tokens available).`,
+  };
+
+  try {
+    const response = await fetch(targetUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+      },
+      body: JSON.stringify(payload),
+    });
+
+    const isSuccess = response.ok;
+    const notifyRecord = {
+      id: 'reset_teams_' + Date.now(),
+      ...payload,
+      status: isSuccess ? 'Teams Reset Notice Sent' : `Teams Notice Failed (${response.status})`,
+      success: isSuccess,
+    };
+    recordAlertHistory(notifyRecord);
+    return notifyRecord;
+  } catch (error) {
+    const errRecord = {
+      id: 'reset_teams_err_' + Date.now(),
+      ...payload,
+      status: `Teams Notice Error: ${error.message}`,
+      success: false,
+    };
+    recordAlertHistory(errRecord);
+    throw error;
+  }
+}
+
+/**
  * Universal flexible matcher between a user (from auth object or name/email string)
  * and an audit log / employee record. Handles name order inversions
  * (e.g. "Bala Rama Cherukuri" vs "Cherukuri Bala Rama Krishna"),
@@ -324,8 +393,12 @@ export function matchesUserIdentifier(user, candidateName = '', candidateEmail =
     const candWords = cName.split(/\s+/).filter(w => w.length >= 3);
 
     if (userWords.length > 0 && candWords.length > 0) {
-      const matches = userWords.filter(w => candWords.includes(w) || cName.includes(w));
-      if (matches.length >= 1 && (userWords.some(w => cName.includes(w)) || candWords.some(w => userFullName.includes(w)))) {
+      const exactWordMatches = userWords.filter(w => candWords.includes(w));
+      const minWordCount = Math.min(userWords.length, candWords.length);
+      if (minWordCount >= 2 && exactWordMatches.length >= 2) {
+        return true;
+      }
+      if (minWordCount === 1 && userFullName === cName) {
         return true;
       }
     }
@@ -342,6 +415,23 @@ export function matchesUserIdentifier(user, candidateName = '', candidateEmail =
     if (cEmail.startsWith(usernamePart) || (cUsername && usernamePart.startsWith(cUsername))) return true;
   }
 
+  return false;
+}
+
+/**
+ * Strict matcher for per-user admin quota resets so resetting one employee
+ * never accidentally resets other employees with similar names.
+ */
+function doesResetMatchEmployee(resetKey, resetObj, candidateName = '', candidateEmail = '') {
+  const k = String(resetKey || '').trim().toLowerCase();
+  const rName = String(resetObj?.employeeName || '').trim().toLowerCase();
+  const rEmail = String(resetObj?.email || '').trim().toLowerCase();
+  const cName = String(candidateName || '').trim().toLowerCase();
+  const cEmail = String(candidateEmail || '').trim().toLowerCase();
+
+  if (rEmail && cEmail && rEmail === cEmail) return true;
+  if (cEmail && k === cEmail) return true;
+  if (cName && (k === cName || (rName && rName === cName))) return true;
   return false;
 }
 
@@ -389,10 +479,10 @@ export function evaluateTodayQuotaUsage(logs = [], quotaConfig = getQuotaConfig(
       // Check global admin reset: ignore logs that occurred prior to global reset
       if (globalResetTime && logTime <= globalResetTime) return;
 
-      // Check per-employee admin reset using fuzzy matching on name/email
+      // Check per-employee admin reset using strict user matching
       let empResetTime = 0;
       for (const [key, resetObj] of Object.entries(resets || {})) {
-        if (matchesUserIdentifier(key, name, email)) {
+        if (doesResetMatchEmployee(key, resetObj, name, email)) {
           const t = resetObj?.resetTimestamp || (resetObj?.resetAt ? new Date(resetObj.resetAt).getTime() : 0);
           if (t > empResetTime) empResetTime = t;
         }
@@ -427,7 +517,7 @@ export function evaluateTodayQuotaUsage(logs = [], quotaConfig = getQuotaConfig(
 
     let empReset = null;
     for (const [key, resetObj] of Object.entries(resets || {})) {
-      if (matchesUserIdentifier(key, emp.name, emp.email)) {
+      if (doesResetMatchEmployee(key, resetObj, emp.name, emp.email)) {
         empReset = resetObj;
         break;
       }
@@ -479,6 +569,8 @@ export async function syncQuotaConfigFromServer() {
         }
         if (serverConfig.globalResetAt) {
           localStorage.setItem('tgh_global_quota_reset_at', serverConfig.globalResetAt);
+        } else {
+          localStorage.removeItem('tgh_global_quota_reset_at');
         }
         return data;
       }
@@ -518,11 +610,18 @@ export function evaluateUserDailyQuota(user, logs = [], quotaConfig = getQuotaCo
   const globalResetAt = typeof localStorage !== 'undefined' ? localStorage.getItem('tgh_global_quota_reset_at') : null;
   const globalResetTime = globalResetAt ? new Date(globalResetAt).getTime() : 0;
 
-  // Find user's admin reset record if any
+  const targetUserName = (
+    typeof user === 'string'
+      ? user
+      : (user.full_name || user.user_metadata?.full_name || user.name || '')
+  ).trim();
+  const targetUserEmail = (typeof user === 'object' && user.email ? user.email : '').trim();
+
+  // Find user's admin reset record strictly for this user
   let empResetTime = 0;
   let userResetRecord = null;
   for (const [key, resetObj] of Object.entries(resets || {})) {
-    if (matchesUserIdentifier(user, key, resetObj?.email || '')) {
+    if (doesResetMatchEmployee(key, resetObj, targetUserName, targetUserEmail)) {
       const t = resetObj?.resetTimestamp || (resetObj?.resetAt ? new Date(resetObj.resetAt).getTime() : 0);
       if (t > empResetTime) {
         empResetTime = t;

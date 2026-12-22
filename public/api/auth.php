@@ -49,13 +49,24 @@ $KNOWN_EMPLOYEES = [
 ];
 
 /**
- * Validates corporate email domain
+ * Validates email against active onboarded tenant domains (with fallback to primary domain)
  */
-function isValidCompanyEmail($email, $domain) {
+function isValidCompanyEmail($email, $domain, $pdo = null) {
     if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
         return false;
     }
-    return str_ends_with(strtolower(trim($email)), $domain);
+    $clean = strtolower(trim($email));
+    if ($pdo && strpos($clean, '@') !== false) {
+        try {
+            $emailDom = '@' . explode('@', $clean)[1];
+            $stmt = $pdo->prepare("SELECT id FROM tenants WHERE LOWER(allowed_domain) = :dom AND status = 'active' LIMIT 1");
+            $stmt->execute([':dom' => $emailDom]);
+            if ($stmt->fetch()) {
+                return true;
+            }
+        } catch (Exception $e) {}
+    }
+    return str_ends_with($clean, $domain);
 }
 
 /**
@@ -81,6 +92,51 @@ function ensureSchemaAndSeed($pdo, $knownEmployees) {
         if (!in_array('otp_expires_at', $cols)) {
             $pdo->exec("ALTER TABLE `user_information` ADD COLUMN `otp_expires_at` DATETIME NULL");
         }
+        if (!in_array('tenant_id', $cols)) {
+            $pdo->exec("ALTER TABLE `user_information` ADD COLUMN `tenant_id` INT DEFAULT 1");
+        }
+
+        // Ensure tenants table exists
+        $pdo->exec("
+            CREATE TABLE IF NOT EXISTS `tenants` (
+                `id` INT AUTO_INCREMENT PRIMARY KEY,
+                `tenant_key` VARCHAR(64) NOT NULL UNIQUE,
+                `company_name` VARCHAR(255) NOT NULL,
+                `allowed_domain` VARCHAR(120) NOT NULL UNIQUE,
+                `primary_contact_name` VARCHAR(255) NULL,
+                `primary_contact_email` VARCHAR(255) NULL,
+                `industry` VARCHAR(120) DEFAULT 'Technology',
+                `plan_tier` VARCHAR(50) DEFAULT 'enterprise',
+                `pinecone_namespace` VARCHAR(100) NOT NULL,
+                `n8n_folder_id` VARCHAR(64) NULL,
+                `status` VARCHAR(32) DEFAULT 'active',
+                `created_at` DATETIME DEFAULT CURRENT_TIMESTAMP,
+                `updated_at` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        ");
+        $pdo->exec("
+            INSERT IGNORE INTO `tenants` (`id`, `tenant_key`, `company_name`, `allowed_domain`, `primary_contact_name`, `primary_contact_email`, `industry`, `plan_tier`, `pinecone_namespace`, `status`)
+            VALUES (1, 'techygeekhub', 'TechyGeekHub', '@techygeekhub.com', 'Cherukuri Bala Rama Krishna', 'cbala@techygeekhub.com', 'Software & AI Consulting', 'enterprise', 'tenant_techygeekhub', 'active')
+        ");
+        $pdo->exec("
+            CREATE TABLE IF NOT EXISTS `connector_configs` (
+                `id` INT AUTO_INCREMENT PRIMARY KEY,
+                `tenant_id` INT NOT NULL DEFAULT 1,
+                `category` VARCHAR(50) NOT NULL,
+                `provider` VARCHAR(64) NOT NULL,
+                `credential_name` VARCHAR(255) NOT NULL,
+                `auth_mode` VARCHAR(50) DEFAULT 'api_key',
+                `target_resource` VARCHAR(255) NULL,
+                `config_summary` VARCHAR(255) NULL,
+                `n8n_credential_id` VARCHAR(64) NULL,
+                `n8n_folder_id` VARCHAR(64) NULL,
+                `n8n_workflow_id` VARCHAR(64) NULL,
+                `status` VARCHAR(32) DEFAULT 'connected',
+                `last_synced_at` DATETIME NULL,
+                `created_at` DATETIME DEFAULT CURRENT_TIMESTAMP,
+                `updated_at` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        ");
 
         // Seed default corporate accounts if empty
         $count = (int)$pdo->query("SELECT COUNT(*) FROM `user_information`")->fetchColumn();
@@ -215,11 +271,11 @@ if ($action === 'send-otp') {
         exit();
     }
 
-    if (!isValidCompanyEmail($email, $COMPANY_DOMAIN)) {
+    if (!isValidCompanyEmail($email, $COMPANY_DOMAIN, $pdo)) {
         http_response_code(403);
         echo json_encode([
             'success' => false,
-            'error'   => "Access restricted: Only official company email addresses ({$COMPANY_DOMAIN}) are allowed."
+            'error'   => 'Access restricted: Your email domain is not registered to an active onboarded organization.'
         ]);
         exit();
     }
@@ -374,6 +430,7 @@ if ($action === 'verify-otp') {
             'full_name'  => $user['full_name'],
             'department' => $user['department'] ?? 'Engineering & IT',
             'role'       => $user['role'] ?? 'technical',
+            'tenant_id'  => (int)($user['tenant_id'] ?? 1),
             'last_login' => date('c'),
         ],
         'token'   => $token,
@@ -385,9 +442,15 @@ if ($action === 'verify-otp') {
 // ACTION: LIST-USERS (Admin Portal)
 // -----------------------------------------------------------------------------
 if ($action === 'list-users') {
+    $filterTenantId = isset($_GET['tenant_id']) ? (int)$_GET['tenant_id'] : 0;
     if ($pdo) {
         try {
-            $stmt = $pdo->query('SELECT id, email, full_name, department, role, created_at, last_login FROM user_information ORDER BY id DESC');
+            if ($filterTenantId > 0) {
+                $stmt = $pdo->prepare('SELECT id, email, full_name, department, role, tenant_id, created_at, last_login FROM user_information WHERE tenant_id = :tid ORDER BY id DESC');
+                $stmt->execute([':tid' => $filterTenantId]);
+            } else {
+                $stmt = $pdo->query('SELECT id, email, full_name, department, role, tenant_id, created_at, last_login FROM user_information ORDER BY id DESC');
+            }
             $users = $stmt->fetchAll();
             echo json_encode(['success' => true, 'users' => $users]);
             exit();
@@ -426,9 +489,9 @@ if ($action === 'add-user') {
         exit();
     }
 
-    if (!isValidCompanyEmail($email, $COMPANY_DOMAIN)) {
+    if (!isValidCompanyEmail($email, $COMPANY_DOMAIN, $pdo)) {
         http_response_code(403);
-        echo json_encode(['success' => false, 'error' => "Only company emails ({$COMPANY_DOMAIN}) can be provisioned."]);
+        echo json_encode(['success' => false, 'error' => 'Only emails belonging to an active onboarded organization can be provisioned.']);
         exit();
     }
 
@@ -640,9 +703,230 @@ if ($action === 'sync-users') {
     exit();
 }
 
+// -----------------------------------------------------------------------------
+// ACTION: LIST-TENANTS (Multi-Tenant Customer Onboarding)
+// -----------------------------------------------------------------------------
+if ($action === 'list-tenants') {
+    $tenants = [];
+    if ($pdo) {
+        try {
+            $rows = $pdo->query("
+                SELECT t.*, COUNT(u.id) AS user_count
+                FROM tenants t
+                LEFT JOIN user_information u ON u.tenant_id = t.id
+                GROUP BY t.id
+                ORDER BY t.id DESC
+            ")->fetchAll();
+            $tenants = $rows;
+        } catch (Exception $e) {}
+    }
+    echo json_encode(['success' => true, 'tenants' => $tenants]);
+    exit();
+}
+
+// -----------------------------------------------------------------------------
+// ACTION: ADD-TENANT
+// -----------------------------------------------------------------------------
+if ($action === 'add-tenant') {
+    $companyName         = trim($inputData['company_name'] ?? ($inputData['companyName'] ?? ''));
+    $rawDomain           = strtolower(trim($inputData['allowed_domain'] ?? ($inputData['allowedDomain'] ?? '')));
+    $allowedDomain       = $rawDomain ? (str_starts_with($rawDomain, '@') ? $rawDomain : '@' . $rawDomain) : '';
+    $primaryContactName  = trim($inputData['primary_contact_name'] ?? ($inputData['primaryContactName'] ?? ''));
+    $primaryContactEmail = strtolower(trim($inputData['primary_contact_email'] ?? ($inputData['primaryContactEmail'] ?? '')));
+    $industry            = trim($inputData['industry'] ?? 'Technology');
+    $planTier            = strtolower(trim($inputData['plan_tier'] ?? ($inputData['planTier'] ?? 'enterprise')));
+    $n8nFolderId         = trim($inputData['n8n_folder_id'] ?? ($inputData['n8nFolderId'] ?? '')) ?: null;
+    $provisionAdmin      = ($inputData['provision_admin'] ?? true) !== false;
+
+    if (empty($companyName) || empty($allowedDomain)) {
+        http_response_code(400);
+        echo json_encode(['success' => false, 'error' => 'Company Name and Corporate Email Domain are required.']);
+        exit();
+    }
+
+    if ($pdo) {
+        try {
+            $baseKey = trim(preg_replace('/[^a-z0-9]+/', '_', strtolower($companyName)), '_') ?: ('tenant_' . time());
+            $tenantKey = substr($baseKey, 0, 48);
+            $pineconeNamespace = 'tenant_' . $tenantKey;
+
+            $stmt = $pdo->prepare("
+                INSERT INTO tenants (tenant_key, company_name, allowed_domain, primary_contact_name, primary_contact_email, industry, plan_tier, pinecone_namespace, n8n_folder_id, status, created_at, updated_at)
+                VALUES (:key, :name, :domain, :cname, :cemail, :ind, :plan, :ns, :folder, 'active', NOW(), NOW())
+            ");
+            $stmt->execute([
+                ':key'    => $tenantKey,
+                ':name'   => $companyName,
+                ':domain' => $allowedDomain,
+                ':cname'  => $primaryContactName ?: null,
+                ':cemail' => $primaryContactEmail ?: null,
+                ':ind'    => $industry,
+                ':plan'   => $planTier,
+                ':ns'     => $pineconeNamespace,
+                ':folder' => $n8nFolderId,
+            ]);
+            $newTenantId = $pdo->lastInsertId();
+
+            if ($provisionAdmin && $primaryContactEmail && $primaryContactName) {
+                $defaultHash = password_hash('TechyGeekHub2026!', PASSWORD_BCRYPT);
+                $uStmt = $pdo->prepare('INSERT IGNORE INTO user_information (email, full_name, department, role, tenant_id, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, NOW(), NOW())');
+                $uStmt->execute([$primaryContactEmail, $primaryContactName, 'Administration', 'admin', $newTenantId, $defaultHash]);
+            }
+
+            echo json_encode([
+                'success' => true,
+                'message' => "Customer {$companyName} onboarded successfully!",
+                'tenant'  => [
+                    'id'                    => $newTenantId,
+                    'tenant_key'            => $tenantKey,
+                    'company_name'          => $companyName,
+                    'allowed_domain'        => $allowedDomain,
+                    'primary_contact_name'  => $primaryContactName,
+                    'primary_contact_email' => $primaryContactEmail,
+                    'industry'              => $industry,
+                    'plan_tier'             => $planTier,
+                    'pinecone_namespace'    => $pineconeNamespace,
+                    'n8n_folder_id'         => $n8nFolderId,
+                    'status'                => 'active',
+                    'user_count'            => ($provisionAdmin && $primaryContactEmail) ? 1 : 0,
+                ],
+            ]);
+            exit();
+        } catch (Exception $e) {
+            http_response_code(500);
+            echo json_encode(['success' => false, 'error' => $e->getMessage()]);
+            exit();
+        }
+    }
+    echo json_encode(['success' => false, 'error' => 'Database unavailable.']);
+    exit();
+}
+
+// -----------------------------------------------------------------------------
+// ACTION: UPDATE-TENANT, UPDATE-TENANT-STATUS & DELETE-TENANT
+// -----------------------------------------------------------------------------
+if ($action === 'update-tenant') {
+    $tenantId            = (int)($inputData['id'] ?? 0);
+    $companyName         = trim($inputData['company_name'] ?? ($inputData['companyName'] ?? ''));
+    $primaryContactName  = trim($inputData['primary_contact_name'] ?? ($inputData['primaryContactName'] ?? ''));
+    $primaryContactEmail = strtolower(trim($inputData['primary_contact_email'] ?? ($inputData['primaryContactEmail'] ?? '')));
+    $industry            = trim($inputData['industry'] ?? 'Technology');
+    $planTier            = strtolower(trim($inputData['plan_tier'] ?? ($inputData['planTier'] ?? 'enterprise')));
+
+    if ($pdo && $tenantId > 0 && !empty($companyName)) {
+        $stmt = $pdo->prepare("UPDATE tenants SET company_name = :name, primary_contact_name = :cname, primary_contact_email = :cemail, industry = :ind, plan_tier = :plan, updated_at = NOW() WHERE id = :id");
+        $stmt->execute([
+            ':name'   => $companyName,
+            ':cname'  => $primaryContactName ?: null,
+            ':cemail' => $primaryContactEmail ?: null,
+            ':ind'    => $industry,
+            ':plan'   => $planTier,
+            ':id'     => $tenantId,
+        ]);
+    }
+    echo json_encode(['success' => true, 'message' => "Customer \"{$companyName}\" updated successfully."]);
+    exit();
+}
+
+if ($action === 'update-tenant-status') {
+    $tenantId = (int)($inputData['id'] ?? 0);
+    $status = ($inputData['status'] ?? '') === 'suspended' ? 'suspended' : 'active';
+    if ($pdo && $tenantId > 1) {
+        $stmt = $pdo->prepare('UPDATE tenants SET status = :status WHERE id = :id');
+        $stmt->execute([':status' => $status, ':id' => $tenantId]);
+    }
+    echo json_encode(['success' => true, 'message' => "Tenant status updated to {$status}."]);
+    exit();
+}
+
+if ($action === 'delete-tenant') {
+    $tenantId = (int)($inputData['id'] ?? 0);
+    if ($pdo && $tenantId > 1) {
+        $pdo->prepare('DELETE FROM connector_configs WHERE tenant_id = :id')->execute([':id' => $tenantId]);
+        $pdo->prepare('DELETE FROM user_information WHERE tenant_id = :id')->execute([':id' => $tenantId]);
+        $pdo->prepare('DELETE FROM tenants WHERE id = :id')->execute([':id' => $tenantId]);
+    }
+    echo json_encode(['success' => true, 'message' => 'Customer tenant removed.']);
+    exit();
+}
+
+// -----------------------------------------------------------------------------
+// STAGE 2: CONNECTOR CONFIGS (list-connectors, save-connector, delete-connector, sync-connector)
+// -----------------------------------------------------------------------------
+if ($action === 'list-connectors') {
+    $tenantId = (int)($_GET['tenant_id'] ?? ($inputData['tenant_id'] ?? 1));
+    $category = trim($_GET['category'] ?? ($inputData['category'] ?? ''));
+    $rows = [];
+    if ($pdo) {
+        try {
+            if (!empty($category)) {
+                $stmt = $pdo->prepare('SELECT * FROM connector_configs WHERE tenant_id = :tid AND category = :cat ORDER BY id DESC');
+                $stmt->execute([':tid' => $tenantId, ':cat' => $category]);
+            } else {
+                $stmt = $pdo->prepare('SELECT * FROM connector_configs WHERE tenant_id = :tid ORDER BY id DESC');
+                $stmt->execute([':tid' => $tenantId]);
+            }
+            $rows = $stmt->fetchAll();
+        } catch (Exception $e) {}
+    }
+    echo json_encode(['success' => true, 'connectors' => $rows]);
+    exit();
+}
+
+if ($action === 'save-connector') {
+    $tenantId       = (int)($inputData['tenant_id'] ?? 1);
+    $category       = trim($inputData['category'] ?? '');
+    $provider       = strtolower(trim($inputData['provider'] ?? ''));
+    $authMode       = strtolower(trim($inputData['auth_mode'] ?? 'api_key'));
+    $targetResource = trim($inputData['target_resource'] ?? '');
+    $configSummary  = trim($inputData['config_summary'] ?? '');
+
+    $companyName = 'TechyGeekHub';
+    if ($pdo) {
+        try {
+            $tStmt = $pdo->prepare('SELECT company_name FROM tenants WHERE id = :id LIMIT 1');
+            $tStmt->execute([':id' => $tenantId]);
+            $tRow = $tStmt->fetch();
+            if ($tRow && !empty($tRow['company_name'])) {
+                $companyName = $tRow['company_name'];
+            }
+            $cleanCompany = trim(preg_replace('/[^a-zA-Z0-9]+/', '_', $companyName), '_');
+            $credName = $cleanCompany . '_' . strtoupper($provider);
+
+            $stmt = $pdo->prepare('INSERT INTO connector_configs (tenant_id, category, provider, credential_name, auth_mode, target_resource, config_summary, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())');
+            $stmt->execute([$tenantId, $category, $provider, $credName, $authMode, $targetResource ?: null, $configSummary ?: null, 'configured_pending_sync']);
+            $id = $pdo->lastInsertId();
+            echo json_encode(['success' => true, 'connector' => ['id' => $id, 'tenant_id' => $tenantId, 'category' => $category, 'provider' => $provider, 'credential_name' => $credName, 'status' => 'configured_pending_sync'], 'message' => "Saved {$credName} configuration."]);
+            exit();
+        } catch (Exception $e) {}
+    }
+    echo json_encode(['success' => false, 'error' => 'Failed to save connector.']);
+    exit();
+}
+
+if ($action === 'delete-connector') {
+    $connId   = (int)($inputData['id'] ?? ($_GET['id'] ?? 0));
+    $tenantId = (int)($inputData['tenant_id'] ?? ($_GET['tenant_id'] ?? 1));
+    if ($pdo && $connId > 0) {
+        $pdo->prepare('DELETE FROM connector_configs WHERE id = :id AND tenant_id = :tid')->execute([':id' => $connId, ':tid' => $tenantId]);
+    }
+    echo json_encode(['success' => true, 'message' => 'Connector disconnected.']);
+    exit();
+}
+
+if ($action === 'sync-connector') {
+    $connId   = (int)($inputData['id'] ?? ($_GET['id'] ?? 0));
+    $tenantId = (int)($inputData['tenant_id'] ?? ($_GET['tenant_id'] ?? 1));
+    if ($pdo && $connId > 0) {
+        $pdo->prepare('UPDATE connector_configs SET last_synced_at = NOW() WHERE id = :id AND tenant_id = :tid')->execute([':id' => $connId, ':tid' => $tenantId]);
+    }
+    echo json_encode(['success' => true, 'message' => 'Connector sync updated.']);
+    exit();
+}
+
 // Default fallback
 http_response_code(400);
 echo json_encode([
     'success' => false,
-    'error'   => 'Invalid action. Supported actions: send-otp, verify-otp, list-users, add-user, update-user-role, delete-user, delete-all-users, sync-users.',
+    'error'   => 'Invalid action. Supported actions: send-otp, verify-otp, list-users, add-user, update-user-role, delete-user, delete-all-users, sync-users, list-tenants, add-tenant, update-tenant-status, delete-tenant.',
 ]);

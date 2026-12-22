@@ -110,6 +110,29 @@ export function AuthProvider({ children }) {
     return res;
   }, []);
 
+  // Complete Microsoft Entra ID SSO login
+  const completeEntraLogin = useCallback((u, token) => {
+    hostingerAuthService.setSession(u, token);
+    const formattedUser = {
+      ...u,
+      role: u.role || 'technical',
+      user_metadata: {
+        full_name: u.full_name || u.name || '',
+        department: u.department || 'Engineering & IT',
+      },
+    };
+    setUser(formattedUser);
+    setSession({ user: formattedUser, token });
+  }, []);
+
+  const startEntraOAuth = useCallback(async (origin) => {
+    return await hostingerAuthService.startEntraOAuth(origin);
+  }, []);
+
+  const bulkAddUsers = useCallback(async (users, tenantId) => {
+    return await hostingerAuthService.bulkAddUsers(users, tenantId);
+  }, []);
+
   // Sign Out
   const signOut = useCallback(async () => {
     hostingerAuthService.clearSession();
@@ -118,8 +141,8 @@ export function AuthProvider({ children }) {
   }, []);
 
   // Admin Portal methods
-  const listUsers = useCallback(async () => {
-    return await hostingerAuthService.listUsers();
+  const listUsers = useCallback(async (tenantId = null) => {
+    return await hostingerAuthService.listUsers(tenantId);
   }, []);
 
   const addUser = useCallback(async (userData) => {
@@ -147,11 +170,94 @@ export function AuthProvider({ children }) {
     return await hostingerAuthService.syncUsers();
   }, []);
 
+  const listTenants = useCallback(async () => {
+    return await hostingerAuthService.listTenants();
+  }, []);
+
+  const addTenant = useCallback(async (tenantData) => {
+    return await hostingerAuthService.addTenant(tenantData);
+  }, []);
+
+  const updateTenant = useCallback(async (tenantData) => {
+    return await hostingerAuthService.updateTenant(tenantData);
+  }, []);
+
+  const updateTenantStatus = useCallback(async (id, status) => {
+    return await hostingerAuthService.updateTenantStatus(id, status);
+  }, []);
+
+  const deleteTenant = useCallback(async (id) => {
+    return await hostingerAuthService.deleteTenant(id);
+  }, []);
+
+  const listConnectors = useCallback(async (tenantId, category = '') => {
+    return await hostingerAuthService.listConnectors(tenantId, category);
+  }, []);
+
+  const saveConnector = useCallback(async (payload) => {
+    return await hostingerAuthService.saveConnector(payload);
+  }, []);
+
+  const deleteConnector = useCallback(async (id, tenantId) => {
+    return await hostingerAuthService.deleteConnector(id, tenantId);
+  }, []);
+
+  const syncConnector = useCallback(async (id, tenantId) => {
+    return await hostingerAuthService.syncConnector(id, tenantId);
+  }, []);
+
+  const browseConnectorFiles = useCallback(async (id, tenantId, folderId = '') => {
+    return await hostingerAuthService.browseConnectorFiles(id, tenantId, folderId);
+  }, []);
+
+  const syncSelectedFiles = useCallback(async (id, tenantId, files = []) => {
+    return await hostingerAuthService.syncSelectedFiles(id, tenantId, files);
+  }, []);
+
+  const deployWorkspace = useCallback(async (tenantId, selectedConnectorIds = null) => {
+    return await hostingerAuthService.deployWorkspace(tenantId, selectedConnectorIds);
+  }, []);
+
+  const startGoogleOAuth = useCallback(async (payload) => {
+    return await hostingerAuthService.startGoogleOAuth(payload);
+  }, []);
+
+  const startMicrosoftOAuth = useCallback(async (payload) => {
+    return await hostingerAuthService.startMicrosoftOAuth(payload);
+  }, []);
+
+  const listSlackChannels = useCallback(async (id, tenantId) => {
+    return await hostingerAuthService.listSlackChannels(id, tenantId);
+  }, []);
+
+  const saveSlackChannel = useCallback(async (id, tenantId, channel) => {
+    return await hostingerAuthService.saveSlackChannel(id, tenantId, channel);
+  }, []);
+
+  const listProviderModels = useCallback(async (provider, apiKey) => {
+    return await hostingerAuthService.listProviderModels(provider, apiKey);
+  }, []);
+
+  const isAdmin = user?.role === 'admin' || user?.role === 'super_admin';
+  const isHR = user?.role === 'hr';
+  const canViewOrgAnalytics = isAdmin || isHR;
+  const canViewJiraTickets = isAdmin || isHR;
+  const isSuperAdmin = Boolean(
+    user && (
+      user.role === 'super_admin' ||
+      (user.role === 'admin' && (!user.tenant_id || Number(user.tenant_id) === 1))
+    )
+  );
+
   const value = {
     user,
     session,
     isAuthenticated: Boolean(user),
-    isAdmin: user?.role === 'admin',
+    isAdmin,
+    isHR,
+    canViewOrgAnalytics,
+    canViewJiraTickets,
+    isSuperAdmin,
     isLoading,
     authProvider,
     setAuthProvider,
@@ -162,12 +268,32 @@ export function AuthProvider({ children }) {
     verifyOtp,
     signIn,
     signOut,
+    startEntraOAuth,
+    completeEntraLogin,
     listUsers,
     addUser,
+    bulkAddUsers,
     updateUserRole,
     deleteUser,
     deleteAllUsers,
     syncUsers,
+    listTenants,
+    addTenant,
+    updateTenant,
+    updateTenantStatus,
+    deleteTenant,
+    listConnectors,
+    saveConnector,
+    deleteConnector,
+    syncConnector,
+    browseConnectorFiles,
+    syncSelectedFiles,
+    deployWorkspace,
+    startGoogleOAuth,
+    startMicrosoftOAuth,
+    listSlackChannels,
+    saveSlackChannel,
+    listProviderModels,
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

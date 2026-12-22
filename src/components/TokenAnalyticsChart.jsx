@@ -16,7 +16,24 @@ import InfoTooltip from './InfoTooltip';
 
 export default function TokenAnalyticsChart({ data = [], granularity = 'day', theme = 'dark' }) {
   if (!data || data.length === 0) {
-    return null;
+    return (
+      <div className="bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800/80 rounded-2xl p-6 shadow-sm dark:shadow-lg flex flex-col justify-between min-h-[320px] transition-colors duration-200">
+        <div className="flex items-center gap-2.5">
+          <div className="p-2 rounded-xl bg-purple-500/10 border border-purple-500/20 text-purple-600 dark:text-purple-400">
+            <Cpu className="w-4 h-4" />
+          </div>
+          <div>
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">LLM Token Consumption</h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">Prompt vs. completion tokens and estimated cost</p>
+          </div>
+        </div>
+        <div className="flex-1 flex flex-col items-center justify-center text-center py-10 text-slate-400 dark:text-slate-500 text-xs">
+          <Zap className="w-8 h-8 mb-2 opacity-40 text-purple-500" />
+          <p className="font-medium text-slate-600 dark:text-slate-400">No LLM token consumption recorded yet.</p>
+          <p className="text-[11px] mt-1">Token metrics will appear automatically once employees query your HR Companion.</p>
+        </div>
+      </div>
+    );
   }
 
   const isDark = theme === 'dark';

@@ -194,7 +194,7 @@ export default function ForgotPasswordModal({ isOpen, onClose, initialEmail = ''
                     <span>1. Check Inbox</span>
                   </div>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                    Look for an email from <strong>TGH IT Security</strong> (also check your spam/junk folder).
+                    Look for an email from <strong>IT Security</strong> (also check your spam/junk folder).
                   </p>
                 </div>
 
@@ -204,7 +204,7 @@ export default function ForgotPasswordModal({ isOpen, onClose, initialEmail = ''
                     <span>2. Enter Password</span>
                   </div>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                    Copy the 6-digit code (e.g. <code className="font-mono text-slate-700 dark:text-slate-300">TGH-XXXXXX</code>) into the sign-in screen.
+                    Copy the 6-digit code (e.g. <code className="font-mono text-slate-700 dark:text-slate-300">XXXXXX</code>) into the sign-in screen.
                   </p>
                 </div>
 

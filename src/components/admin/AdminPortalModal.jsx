@@ -1,16 +1,17 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
   Users, UserPlus, Shield, X, Check, AlertCircle, Loader2, 
-  Trash2, RefreshCw, RotateCcw, Crown, Code2, Mail, Building, Clock, Search, ChevronDown, ChevronUp,
-  Zap, Send, Bell, Sliders, MessageSquare, AlertTriangle, CheckCircle2, Plus, Minus
+  Trash2, RefreshCw, RotateCcw, Crown, Code2, Mail, Building, Building2, Globe, Layers, Clock, Search, ChevronDown, ChevronUp,
+  Zap, Send, Bell, Sliders, MessageSquare, AlertTriangle, CheckCircle2, Plus, Minus, Upload
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { validateCompanyEmail } from '../../utils/validation';
+import { validateCorporateEmailFormat } from '../../utils/validation';
 import { 
   getQuotaConfig, 
   saveQuotaConfig, 
   evaluateTodayQuotaUsage, 
   dispatchTeamsQuotaAlert, 
+  dispatchTeamsQuotaResetNotification,
   getAlertHistory,
   resetEmployeeQuota,
   resetAllEmployeeQuotas,
@@ -19,9 +20,9 @@ import {
 } from '../../services/quotaService';
 
 export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
-  const { user: currentUser, listUsers, addUser, updateUserRole, deleteUser, deleteAllUsers, syncUsers } = useAuth();
+  const { user: currentUser, isSuperAdmin, listUsers, addUser, bulkAddUsers, updateUserRole, deleteUser, deleteAllUsers, syncUsers } = useAuth();
   
-  // Navigation tabs: 'users' | 'quotas'
+  // Navigation tabs: 'users' | 'tenants' | 'quotas'
   const [activeTab, setActiveTab] = useState('users');
   const isSubmittingRef = useRef(false);
 
@@ -30,9 +31,27 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
   const [isLoading, setIsLoading] = useState(true);
   const [isSyncingUsers, setIsSyncingUsers] = useState(false);
   const [isDeletingAll, setIsDeletingAll] = useState(false);
+  const [isBulkAdding, setIsBulkAdding] = useState(false);
+  const [bulkText, setBulkText] = useState('');
+  const [isBulkSubmitting, setIsBulkSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
+
+  // Multi-Tenant Customers state
+  const [tenants, setTenants] = useState([]);
+  const [isLoadingTenants, setIsLoadingTenants] = useState(false);
+  const [isAddingTenant, setIsAddingTenant] = useState(false);
+  const [isSubmittingTenant, setIsSubmittingTenant] = useState(false);
+  const [tenantSearch, setTenantSearch] = useState('');
+  const [newCompanyName, setNewCompanyName] = useState('');
+  const [newAllowedDomain, setNewAllowedDomain] = useState('');
+  const [newContactName, setNewContactName] = useState('');
+  const [newContactEmail, setNewContactEmail] = useState('');
+  const [newIndustry, setNewIndustry] = useState('Technology');
+  const [newPlanTier, setNewPlanTier] = useState('enterprise');
+  const [newFolderId, setNewFolderId] = useState('');
+  const [autoProvisionAdmin, setAutoProvisionAdmin] = useState(true);
 
   // Add User Form State
   const [isAdding, setIsAdding] = useState(false);
@@ -56,7 +75,8 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
     setIsLoading(true);
     setErrorMessage('');
     try {
-      const data = await listUsers();
+      const targetTenantId = isSuperAdmin ? null : (currentUser?.tenant_id || 1);
+      const data = await listUsers(targetTenantId);
       const userList = Array.isArray(data) ? data : (data?.users || []);
       setUsers(userList);
     } catch (err) {
@@ -67,10 +87,24 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
     }
   };
 
+  const loadTenants = async () => {
+    setIsLoadingTenants(true);
+    try {
+      const data = await listTenants();
+      setTenants(Array.isArray(data) ? data : (data?.tenants || []));
+    } catch (err) {
+      setTenants([]);
+    } finally {
+      setIsLoadingTenants(false);
+    }
+  };
+
   useEffect(() => {
     if (isOpen) {
       loadUsers();
+      loadTenants();
       setIsAdding(false);
+      setIsAddingTenant(false);
       setSuccessMessage('');
       setErrorMessage('');
       setQuotaConfig(getQuotaConfig());
@@ -118,7 +152,7 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
       cleanEmail = `${cleanEmail}@techygeekhub.com`;
     }
 
-    const domainErr = validateCompanyEmail(cleanEmail);
+    const domainErr = validateCorporateEmailFormat(cleanEmail);
     if (domainErr) {
       setErrorMessage(domainErr);
       isSubmittingRef.current = false;
@@ -139,6 +173,7 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
         email: cleanEmail,
         role: newRole,
         department: newDepartment,
+        tenant_id: currentUser?.tenant_id || 1,
       });
 
       const displayName = newUser?.full_name || newUser?.user?.full_name || newFullName.trim();
@@ -154,6 +189,70 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
       setTimeout(() => {
         isSubmittingRef.current = false;
       }, 1000);
+    }
+  };
+
+  const parsedBulkRows = (() => {
+    const lines = bulkText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const results = [];
+    for (const line of lines) {
+      const cols = line.split(/[,\t]+/).map((c) => c.trim().replace(/^["']|["']$/g, ''));
+      const firstLower = (cols[0] || '').toLowerCase();
+      const secondLower = (cols[1] || '').toLowerCase();
+      if ((firstLower === 'full_name' || firstLower === 'name') && secondLower === 'email') continue;
+      let full_name = '';
+      let email = '';
+      let department = 'General';
+      let role = 'technical';
+      if (cols[0] && cols[0].includes('@')) {
+        email = cols[0].toLowerCase();
+        full_name = cols[1] || email.split('@')[0];
+        department = cols[2] || 'General';
+        role = cols[3] || 'technical';
+      } else {
+        full_name = cols[0] || '';
+        email = (cols[1] || '').toLowerCase();
+        department = cols[2] || 'General';
+        role = cols[3] || 'technical';
+      }
+      if (email) {
+        results.push({ full_name, email, department, role });
+      }
+    }
+    return results;
+  })();
+
+  const handleBulkCsvFile = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      setBulkText(String(ev.target?.result || ''));
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const handleBulkImportSubmit = async (e) => {
+    e.preventDefault();
+    if (isBulkSubmitting || parsedBulkRows.length === 0) return;
+    setErrorMessage('');
+    setSuccessMessage('');
+    setIsBulkSubmitting(true);
+    try {
+      const res = await bulkAddUsers(parsedBulkRows, currentUser?.tenant_id || 1);
+      const errNote = res.errors?.length ? ` (${res.errors.slice(0, 2).join('; ')})` : '';
+      setSuccessMessage(`✓ ${res.message || `Imported ${res.addedCount} users.`}${errNote}`);
+      setBulkText('');
+      setIsBulkAdding(false);
+      await loadUsers();
+    } catch (err) {
+      setErrorMessage(err.message || 'Bulk import failed.');
+    } finally {
+      setIsBulkSubmitting(false);
     }
   };
 
@@ -223,6 +322,88 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
       setErrorMessage(err.message || 'Failed to sync directory.');
     } finally {
       setIsSyncingUsers(false);
+    }
+  };
+
+  // -------------------------------------------------------------
+  // MULTI-TENANT CUSTOMER ONBOARDING HANDLERS
+  // -------------------------------------------------------------
+  const handleAddTenant = async (e) => {
+    e.preventDefault();
+    if (isSubmittingTenant) return;
+    setErrorMessage('');
+    setSuccessMessage('');
+
+    const company = newCompanyName.trim();
+    let domain = newAllowedDomain.trim().toLowerCase();
+    if (domain && !domain.startsWith('@')) domain = `@${domain}`;
+
+    if (!company || !domain) {
+      setErrorMessage('Company Name and Corporate Email Domain are required.');
+      return;
+    }
+
+    let contactEmail = newContactEmail.trim().toLowerCase();
+    if (contactEmail && !contactEmail.includes('@')) {
+      contactEmail = `${contactEmail}${domain}`;
+    }
+
+    setIsSubmittingTenant(true);
+    try {
+      const res = await addTenant({
+        company_name: company,
+        allowed_domain: domain,
+        primary_contact_name: newContactName.trim(),
+        primary_contact_email: contactEmail,
+        industry: newIndustry.trim() || 'Technology',
+        plan_tier: newPlanTier,
+        n8n_folder_id: newFolderId.trim() || null,
+        provision_admin: autoProvisionAdmin,
+      });
+
+      setSuccessMessage(
+        `✓ Customer "${company}" (${domain}) onboarded with isolated namespace ${res?.tenant?.pinecone_namespace || ''}!` +
+        (res?.provisioned_admin ? ` Primary admin ${res.provisioned_admin} provisioned.` : '')
+      );
+      setNewCompanyName('');
+      setNewAllowedDomain('');
+      setNewContactName('');
+      setNewContactEmail('');
+      setNewFolderId('');
+      setIsAddingTenant(false);
+      await Promise.all([loadTenants(), loadUsers()]);
+    } catch (err) {
+      setErrorMessage(err.message || 'Failed to onboard customer.');
+    } finally {
+      setIsSubmittingTenant(false);
+    }
+  };
+
+  const handleToggleTenantStatus = async (tenant) => {
+    const nextStatus = tenant.status === 'active' ? 'suspended' : 'active';
+    try {
+      await updateTenantStatus(tenant.id, nextStatus);
+      setSuccessMessage(`✓ ${tenant.company_name} status updated to ${nextStatus.toUpperCase()}.`);
+      await loadTenants();
+    } catch (err) {
+      setErrorMessage(err.message || 'Failed to update customer status.');
+    }
+  };
+
+  const handleDeleteTenant = async (tenant) => {
+    if (Number(tenant.id) === 1) {
+      alert('Primary platform tenant cannot be deleted.');
+      return;
+    }
+    if (!confirm(`Delete customer "${tenant.company_name}" (${tenant.allowed_domain}) and all its associated users?`)) {
+      return;
+    }
+    try {
+      await deleteTenant(tenant.id);
+      setSuccessMessage(`✓ Removed customer "${tenant.company_name}".`);
+      await Promise.all([loadTenants(), loadUsers()]);
+    } catch (err) {
+      setErrorMessage(err.message || 'Failed to delete customer.');
     }
   };
 
@@ -303,11 +484,37 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
     }
   };
 
-  const handleResetUserQuota = (empName) => {
-    resetEmployeeQuota(empName);
+  const handleResetUserQuota = async (empOrName) => {
+    const isObj = empOrName && typeof empOrName === 'object';
+    const empName = isObj ? (empOrName.name || '') : String(empOrName || '');
+    const empEmail = isObj ? (empOrName.email || '') : '';
+    const empDept = isObj ? (empOrName.department || 'Engineering & IT') : 'Engineering & IT';
+    const empDateStr = isObj ? (empOrName.dateStr || new Date().toISOString().slice(0, 10)) : new Date().toISOString().slice(0, 10);
+
+    resetEmployeeQuota(empName, empEmail);
     setQuotaVersion(v => v + 1);
-    setSuccessMessage(`✓ Quota consumption for ${empName} has been reset to 0 for today.`);
     setAlertHistory(getAlertHistory());
+
+    try {
+      const notifyRes = await dispatchTeamsQuotaResetNotification({
+        employeeName: empName,
+        employeeEmail: empEmail,
+        department: empDept,
+        queryLimit: quotaConfig.dailyMessageLimit,
+        tokenLimit: quotaConfig.dailyTokenLimit,
+        dateStr: empDateStr,
+      }, quotaConfig.teamsWebhookUrl);
+
+      setAlertHistory(getAlertHistory());
+      if (notifyRes?.success) {
+        setSuccessMessage(`✓ Quota reset to 0 for ${empName} and Microsoft Teams chat notification sent!`);
+      } else {
+        setSuccessMessage(`✓ Quota reset to 0 for ${empName}. (${notifyRes?.status || 'Teams webhook returned non-2xx'})`);
+      }
+    } catch (err) {
+      setAlertHistory(getAlertHistory());
+      setSuccessMessage(`✓ Quota reset to 0 for ${empName}. (Teams notification failed: ${err.message})`);
+    }
   };
 
   const handleResetAllQuotas = () => {
@@ -345,7 +552,9 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
             <div>
               <div className="flex items-center gap-2">
                 <h3 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white">
-                  TGH Executive Admin Portal
+                  {currentUser?.company_name
+                    ? `${currentUser.company_name} Executive Admin Portal`
+                    : 'Executive Admin Portal'}
                 </h3>
                 <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-500/20">
                   Admin Only
@@ -518,7 +727,22 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
                 
                 <button
                   type="button"
-                  onClick={() => setIsAdding(!isAdding)}
+                  onClick={() => {
+                    setIsBulkAdding(!isBulkAdding);
+                    setIsAdding(false);
+                  }}
+                  className="px-3.5 py-2 rounded-xl text-xs font-bold border border-indigo-200 dark:border-indigo-500/30 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-500/10 transition-all flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{isBulkAdding ? 'Cancel Bulk' : 'Bulk Import'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsAdding(!isAdding);
+                    setIsBulkAdding(false);
+                  }}
                   className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-blue-600 hover:bg-blue-500 active:scale-95 transition-all shadow-md shadow-blue-500/20 flex items-center gap-1.5 cursor-pointer"
                 >
                   <UserPlus className="w-4 h-4" />
@@ -526,6 +750,68 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
                 </button>
               </div>
             </div>
+
+            {/* Collapsible Bulk Import Form */}
+            {isBulkAdding && (
+              <form onSubmit={handleBulkImportSubmit} className="p-5 rounded-2xl bg-indigo-50/50 dark:bg-slate-800/50 border border-indigo-200/80 dark:border-slate-700/80 space-y-4 animate-fadeIn">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-indigo-100 dark:border-slate-700 pb-2.5">
+                  <div>
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400 flex items-center gap-2">
+                      <Upload className="w-4 h-4" />
+                      Bulk Import Members (CSV or Paste)
+                    </h4>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      Format: <code className="font-mono text-[10px] bg-white dark:bg-slate-900 px-1.5 py-0.5 rounded">Full Name, email@company.com, Department, technical|hr|admin</code> (one per line)
+                    </p>
+                  </div>
+                  <label className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-white dark:bg-slate-900 border border-indigo-200 dark:border-slate-700 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-slate-800 cursor-pointer inline-flex items-center gap-1.5 shrink-0">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Upload .CSV</span>
+                    <input type="file" accept=".csv,.txt" onChange={handleBulkCsvFile} className="hidden" />
+                  </label>
+                </div>
+
+                <textarea
+                  rows={5}
+                  value={bulkText}
+                  onChange={(e) => setBulkText(e.target.value)}
+                  placeholder={`Jane Doe, jane.doe@company.com, People Ops, hr\nJohn Smith, john.smith@company.com, Engineering, technical`}
+                  className="w-full p-3 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+                />
+
+                <div className="flex items-center justify-between pt-1">
+                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    {parsedBulkRows.length} valid row{parsedBulkRows.length === 1 ? '' : 's'} detected
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setIsBulkAdding(false)}
+                      className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={isBulkSubmitting || parsedBulkRows.length === 0}
+                      className="px-5 py-2 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 transition-all flex items-center gap-1.5 shadow-sm cursor-pointer"
+                    >
+                      {isBulkSubmitting ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>Importing...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Import {parsedBulkRows.length} Member{parsedBulkRows.length === 1 ? '' : 's'}</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            )}
 
             {/* Collapsible Provisioning Form */}
             {isAdding && (
@@ -592,6 +878,7 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
                       className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/30"
                     >
                       <option value="technical">Technical (Personal Scope Only)</option>
+                      <option value="hr">HR (Org Analytics &amp; JIRA Tickets)</option>
                       <option value="admin">Admin (Full Organization Telemetry)</option>
                     </select>
                   </div>
@@ -658,6 +945,7 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
                   ) : (
                     filteredUsers.map((u) => {
                       const isUserAdmin = u.role === 'admin';
+                      const isUserHR = u.role === 'hr';
                       const isSelf = u.email === currentUser?.email;
 
                       return (
@@ -691,11 +979,16 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
                                 className={`text-[11px] font-bold rounded-xl pl-2.5 pr-7 py-1.5 border appearance-none cursor-pointer transition-all shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500/30 ${
                                   isUserAdmin
                                     ? 'bg-purple-500/10 text-purple-600 dark:text-purple-400 border-purple-500/30 hover:border-purple-500/50'
+                                    : isUserHR
+                                    ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30 hover:border-emerald-500/50'
                                     : 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/30 hover:border-blue-500/50'
                                 }`}
                               >
                                 <option value="technical" className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 font-semibold">
                                   Technical (Personal Scope)
+                                </option>
+                                <option value="hr" className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 font-semibold">
+                                  HR (Analytics &amp; JIRA Tickets)
                                 </option>
                                 <option value="admin" className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 font-semibold">
                                   Admin (Full Access)
@@ -730,7 +1023,337 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
         )}
 
         {/* ------------------------------------------------------------- */}
-        {/* TAB 2: DAILY QUOTAS & TEAMS ALERTS */}
+        {/* TAB 2: CUSTOMERS & MULTI-TENANT ONBOARDING */}
+        {/* ------------------------------------------------------------- */}
+        {activeTab === 'tenants' && (
+          <div className="p-6 sm:p-8 flex-1 overflow-y-auto space-y-6">
+            {/* Summary Bar */}
+            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 grid grid-cols-3 gap-4">
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-xl bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-bold">
+                  {tenants.length}
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-400 font-medium">Onboarded Organizations</div>
+                  <div className="text-sm font-bold text-slate-800 dark:text-white">Total Customers</div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+                  <CheckCircle2 className="w-4 h-4" />
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-400 font-medium">Operational Status</div>
+                  <div className="text-sm font-bold text-slate-800 dark:text-white">
+                    {tenants.filter(t => t.status === 'active').length} Active Tenants
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-xl bg-blue-500/10 text-blue-600 dark:text-blue-400 flex items-center justify-center">
+                  <Layers className="w-4 h-4" />
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-400 font-medium">Vector Isolation</div>
+                  <div className="text-sm font-bold text-slate-800 dark:text-white">Dedicated Namespaces</div>
+                </div>
+              </div>
+            </div>
+
+            {/* Action Row */}
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
+              <div className="relative w-full sm:w-80">
+                <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                <input
+                  type="text"
+                  placeholder="Search customers by name, domain..."
+                  value={tenantSearch}
+                  onChange={(e) => setTenantSearch(e.target.value)}
+                  className="w-full pl-10 pr-4 py-2 rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+                />
+              </div>
+
+              <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
+                <button
+                  type="button"
+                  onClick={loadTenants}
+                  className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                  title="Refresh customers"
+                >
+                  <RefreshCw className={`w-4 h-4 ${isLoadingTenants ? 'animate-spin' : ''}`} />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setIsAddingTenant(!isAddingTenant)}
+                  className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-500 active:scale-95 transition-all shadow-md shadow-indigo-500/20 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Building2 className="w-4 h-4" />
+                  <span>{isAddingTenant ? 'Cancel Onboarding' : 'Onboard New Customer'}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Onboard Customer Form */}
+            {isAddingTenant && (
+              <form onSubmit={handleAddTenant} className="p-5 rounded-2xl bg-indigo-50/50 dark:bg-slate-800/50 border border-indigo-200/80 dark:border-slate-700/80 space-y-4 animate-fadeIn">
+                <div className="flex items-center justify-between border-b border-indigo-100 dark:border-slate-700 pb-2">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400 flex items-center gap-2">
+                    <Building2 className="w-4 h-4" />
+                    Customer Organization Details
+                  </h4>
+                  <span className="text-[11px] text-slate-400">
+                    Each customer receives an isolated data scope & vector namespace
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                      Company Name *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="e.g. Acme Corporation"
+                      value={newCompanyName}
+                      onChange={(e) => setNewCompanyName(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                      Corporate Email Domain *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="@acme.com"
+                      value={newAllowedDomain}
+                      onChange={(e) => setNewAllowedDomain(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 font-mono"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                      Industry / Sector
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Technology, Finance, Healthcare..."
+                      value={newIndustry}
+                      onChange={(e) => setNewIndustry(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                      Primary Admin Name
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="e.g. Jane Doe"
+                      value={newContactName}
+                      onChange={(e) => setNewContactName(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                      Primary Admin Email
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="jane@acme.com"
+                      value={newContactEmail}
+                      onChange={(e) => setNewContactEmail(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 font-mono"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                        Plan Tier
+                      </label>
+                      <select
+                        value={newPlanTier}
+                        onChange={(e) => setNewPlanTier(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+                      >
+                        <option value="starter">Starter</option>
+                        <option value="growth">Growth</option>
+                        <option value="enterprise">Enterprise</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                        Workspace Folder ID
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="Optional"
+                        value={newFolderId}
+                        onChange={(e) => setNewFolderId(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 font-mono"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-indigo-100 dark:border-slate-700">
+                  <label className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={autoProvisionAdmin}
+                      onChange={(e) => setAutoProvisionAdmin(e.target.checked)}
+                      className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                    />
+                    <span>Auto-provision Primary Admin account & send activation email</span>
+                  </label>
+
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setIsAddingTenant(false)}
+                      className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 transition-colors"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={isSubmittingTenant}
+                      className="px-5 py-2 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 transition-all flex items-center gap-1.5 shadow-sm cursor-pointer"
+                    >
+                      {isSubmittingTenant ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>Onboarding...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Save & Onboard Customer</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            )}
+
+            {/* Onboarded Customers Table */}
+            <div className="border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden bg-white dark:bg-slate-950/40">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead>
+                  <tr className="bg-slate-50 dark:bg-slate-950/80 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 uppercase tracking-wider text-[10px]">
+                    <th className="py-3 px-4 font-bold">Company</th>
+                    <th className="py-3 px-4 font-bold">Allowed Domain</th>
+                    <th className="py-3 px-4 font-bold">Primary Contact</th>
+                    <th className="py-3 px-4 font-bold">Isolated Namespace</th>
+                    <th className="py-3 px-4 font-bold">Users</th>
+                    <th className="py-3 px-4 font-bold">Status</th>
+                    <th className="py-3 px-4 font-bold text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
+                  {isLoadingTenants ? (
+                    <tr>
+                      <td colSpan={7} className="py-8 text-center text-slate-400">
+                        <div className="flex items-center justify-center gap-2">
+                          <Loader2 className="w-4 h-4 animate-spin text-indigo-500" />
+                          <span>Loading customer directory...</span>
+                        </div>
+                      </td>
+                    </tr>
+                  ) : tenants.filter(t =>
+                      (t.company_name || '').toLowerCase().includes(tenantSearch.toLowerCase()) ||
+                      (t.allowed_domain || '').toLowerCase().includes(tenantSearch.toLowerCase())
+                    ).length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-8 text-center text-slate-400">
+                        No matching customers found.
+                      </td>
+                    </tr>
+                  ) : (
+                    tenants
+                      .filter(t =>
+                        (t.company_name || '').toLowerCase().includes(tenantSearch.toLowerCase()) ||
+                        (t.allowed_domain || '').toLowerCase().includes(tenantSearch.toLowerCase())
+                      )
+                      .map((t) => {
+                        const isPrimary = Number(t.id) === 1;
+                        const isActive = t.status === 'active';
+                        return (
+                          <tr key={t.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/30 transition-colors">
+                            <td className="py-3 px-4">
+                              <div className="font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                                <span>{t.company_name}</span>
+                                <span className="px-1.5 py-0.5 rounded text-[9px] font-semibold uppercase bg-slate-100 dark:bg-slate-800 text-slate-500">
+                                  {t.plan_tier || 'enterprise'}
+                                </span>
+                              </div>
+                              <div className="text-[10px] text-slate-400">{t.industry || 'Technology'}</div>
+                            </td>
+                            <td className="py-3 px-4 font-mono text-indigo-600 dark:text-indigo-400 font-semibold">
+                              {t.allowed_domain}
+                            </td>
+                            <td className="py-3 px-4">
+                              <div className="text-slate-700 dark:text-slate-200 font-medium">{t.primary_contact_name || '—'}</div>
+                              <div className="text-[10px] font-mono text-slate-400">{t.primary_contact_email || ''}</div>
+                            </td>
+                            <td className="py-3 px-4">
+                              <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 font-mono text-[10px] text-slate-600 dark:text-slate-300">
+                                {t.pinecone_namespace}
+                              </span>
+                            </td>
+                            <td className="py-3 px-4 font-mono font-bold text-slate-700 dark:text-slate-200">
+                              {t.user_count ?? 0}
+                            </td>
+                            <td className="py-3 px-4">
+                              <button
+                                type="button"
+                                disabled={isPrimary}
+                                onClick={() => handleToggleTenantStatus(t)}
+                                className={`px-2.5 py-1 rounded-full text-[10px] font-bold border transition-colors ${
+                                  isActive
+                                    ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20'
+                                    : 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20'
+                                } ${isPrimary ? 'cursor-default' : 'cursor-pointer hover:opacity-80'}`}
+                                title={isPrimary ? 'Primary platform tenant' : 'Click to toggle status'}
+                              >
+                                {isActive ? 'Active' : 'Suspended'}
+                              </button>
+                            </td>
+                            <td className="py-3 px-4 text-right">
+                              <button
+                                type="button"
+                                disabled={isPrimary}
+                                onClick={() => handleDeleteTenant(t)}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-500/10 transition-colors cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+                                title={isPrimary ? 'Primary platform tenant cannot be deleted' : 'Delete customer'}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* ------------------------------------------------------------- */}
+        {/* TAB 3: DAILY QUOTAS & TEAMS ALERTS */}
         {/* ------------------------------------------------------------- */}
         {activeTab === 'quotas' && (
           <div className="p-6 sm:p-8 flex-1 overflow-y-auto space-y-6">
@@ -1144,7 +1767,7 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
                               <div className="flex items-center justify-end gap-2">
                                 <button
                                   type="button"
-                                  onClick={() => handleResetUserQuota(emp.name)}
+                                  onClick={() => handleResetUserQuota(emp)}
                                   className="px-2.5 py-1 rounded-lg text-xs font-medium text-slate-600 hover:text-amber-600 dark:text-slate-400 dark:hover:text-amber-400 hover:bg-amber-500/10 transition-colors inline-flex items-center gap-1 cursor-pointer"
                                   title={`Reset usage for ${emp.name} to 0`}
                                 >

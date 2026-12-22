@@ -157,14 +157,14 @@ export default function ForgotPasswordView({ initialEmail = '', onBackToLogin, o
             <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800/80 flex items-start gap-3">
               <Inbox className="w-4 h-4 text-blue-500 shrink-0 mt-0.5" />
               <div className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                <strong>1. Check Inbox:</strong> Look for an email from <strong>TGH IT Security</strong> (check your spam or junk folder if needed).
+                <strong>1. Check Inbox:</strong> Look for an email from <strong>IT Security</strong> (check your spam or junk folder if needed).
               </div>
             </div>
 
             <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800/80 flex items-start gap-3">
               <Key className="w-4 h-4 text-indigo-500 shrink-0 mt-0.5" />
               <div className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                <strong>2. Enter Password:</strong> Copy the code (e.g. <span className="font-mono font-bold text-blue-600 dark:text-blue-400">TGH-XXXXXX</span>) and paste it into the sign-in password box.
+                <strong>2. Enter Password:</strong> Copy the code (e.g. <span className="font-mono font-bold text-blue-600 dark:text-blue-400">XXXXXX</span>) and paste it into the sign-in password box.
               </div>
             </div>
 

@@ -139,6 +139,35 @@ export function parseFeedback(raw) {
   return 'unrated';
 }
 
+// Parse JIRA comments (supports JSON array of comments or plain text)
+export function parseJiraComments(rawComments, fallbackAuthor = '', fallbackAddedDate = null, fallbackUpdatedDate = null) {
+  if (!rawComments) return [];
+  if (Array.isArray(rawComments)) {
+    return rawComments.map((c) => ({
+      author: c.author || fallbackAuthor || 'HR / Jira',
+      body: String(c.body || c.text || c.comment || '').trim(),
+      created: c.created || fallbackAddedDate || null,
+      updated: c.updated || c.created || fallbackUpdatedDate || null,
+    })).filter((c) => c.body);
+  }
+  const str = String(rawComments).trim();
+  if (!str) return [];
+  if (str.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(str);
+      if (Array.isArray(parsed)) {
+        return parseJiraComments(parsed, fallbackAuthor, fallbackAddedDate, fallbackUpdatedDate);
+      }
+    } catch {}
+  }
+  return [{
+    author: fallbackAuthor || 'HR / Jira',
+    body: str,
+    created: fallbackAddedDate || null,
+    updated: fallbackUpdatedDate || fallbackAddedDate || null,
+  }];
+}
+
 // Normalize row data
 export function normalizeRow(row) {
   const tokenStats = calculateTokens(row);
@@ -148,12 +177,34 @@ export function normalizeRow(row) {
 
   const jiraNumber = row.JIRA_NUMBER || null;
   const jiraUrl = getJiraWebUrl(jiraNumber, row.JIRA_URL);
+  const jiraStatus = row.JIRA_STATUS || row.jira_status || row.jiraStatus || (jiraNumber ? 'Open' : null);
+  const jiraComments = row.JIRA_COMMENTS || row.jira_comments || row.jiraComments || '';
+  const jiraCommentAddedDate = row.JIRA_Comment_Added_Date || row.jira_comment_added_date || null;
+  const jiraCommentUpdatedDate = row.JIRA_Comment_Updated_Date || row.jira_comment_updated_date || null;
+  const jiraClosedUser = row.JIRA_Closed_User || row.jira_closed_user || '';
+  const jiraCommentsList = parseJiraComments(jiraComments, jiraClosedUser, jiraCommentAddedDate, jiraCommentUpdatedDate);
+  const latestJiraComment = jiraCommentsList.length > 0 ? jiraCommentsList[jiraCommentsList.length - 1].body : '';
 
   const employeeName = row.NAME || row.name || row.EmployeeName || row.user_name || 'Anonymous Employee';
   const employeeEmail = row.EMAIL || row.email || row.user_email || null;
+  const rawTenantId =
+    row.tenant_id ??
+    row.TENANT_ID ??
+    row.tenantId ??
+    row.TenantId ??
+    row.Tenant_ID ??
+    row['Tenant ID'] ??
+    row['TENANT ID'] ??
+    row['tenant id'] ??
+    null;
+  const normalizedTenantId =
+    rawTenantId !== null && rawTenantId !== undefined && String(rawTenantId).trim() !== ''
+      ? (!Number.isNaN(Number(rawTenantId)) ? Number(rawTenantId) : String(rawTenantId).trim())
+      : null;
 
   return {
     id: row.id,
+    tenant_id: normalizedTenantId,
     name: employeeName,
     NAME: employeeName,
     user_name: employeeName,
@@ -163,6 +214,13 @@ export function normalizeRow(row) {
     email: employeeEmail,
     jiraNumber: jiraNumber,
     jiraUrl: jiraUrl,
+    jiraStatus: jiraStatus,
+    jiraComments: jiraComments,
+    jiraCommentsList: jiraCommentsList,
+    latestJiraComment: latestJiraComment,
+    jiraCommentAddedDate: jiraCommentAddedDate,
+    jiraCommentUpdatedDate: jiraCommentUpdatedDate,
+    jiraClosedUser: jiraClosedUser,
     rawQuestion: row.QUESTION || '',
     cleanQuestion: row.cleanQuestion || cleanText(row.QUESTION),
     rawResponse: row.RESPONSE || '',
@@ -238,12 +296,20 @@ export async function testN8nConnection(baseUrl, apiKey) {
 }
 
 // Fetch Audit Log Rows directly from n8n Live Webhook Feed
-export async function fetchAuditLogs(config = getStoredConfig()) {
-  const feedUrl = config.webhookUrl || 'https://n8n.srv1901759.hstgr.cloud/webhook/hr-agent-analytics-live';
+export async function fetchAuditLogs(config = getStoredConfig(), tenantName = null, tenantId = null) {
+  const feedUrl =
+    config.webhookUrl && !config.webhookUrl.includes('707e0d34-7070-4996-910f-89f1a79d110f')
+      ? config.webhookUrl
+      : 'https://n8n.srv1901759.hstgr.cloud/webhook/hr-agent-analytics-live';
   const targetUrl = getProxiedUrl(feedUrl);
 
-  // Attach cache-busting timestamp parameter to always fetch live data from server on refresh
-  const urlWithCacheBuster = `${targetUrl}${targetUrl.includes('?') ? '&' : '?'}_t=${Date.now()}`;
+  // Pass tenant_name as query parameter (never tenant_id) + cache-busting timestamp
+  const params = new URLSearchParams();
+  if (tenantName !== null && tenantName !== undefined && String(tenantName).trim() !== '') {
+    params.set('tenant_name', String(tenantName).trim());
+  }
+  params.set('_t', String(Date.now()));
+  const urlWithCacheBuster = `${targetUrl}${targetUrl.includes('?') ? '&' : '?'}${params.toString()}`;
 
   try {
     const res = await fetch(urlWithCacheBuster, {
@@ -257,17 +323,32 @@ export async function fetchAuditLogs(config = getStoredConfig()) {
     });
 
     if (res.ok) {
-      const rawRows = await res.json();
-      if (Array.isArray(rawRows) && rawRows.length > 0) {
-        // Sort newest first
-        rawRows.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-        return rawRows.map(normalizeRow);
+      const text = await res.text();
+      if (!text || !text.trim()) {
+        // n8n stops before Respond to Webhook when Data Table returns 0 rows -> 0 records for this tenant
+        return [];
       }
+      const json = JSON.parse(text);
+      const rawList = Array.isArray(json)
+        ? json
+        : Array.isArray(json?.data)
+        ? json.data
+        : Array.isArray(json?.rows)
+        ? json.rows
+        : [];
+      const rawRows = rawList.filter((r) => r && typeof r === 'object' && Object.keys(r).length > 0);
+
+      // Sort newest first (even if 0 rows for a tenant, return [] instead of seed data)
+      rawRows.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+      return rawRows.map(normalizeRow);
     }
   } catch (err) {
     console.warn('Live feed fetch warning, using seed backup:', err.message);
   }
 
-  // Backup fallback
+  // Backup fallback only when live feed is unreachable
+  if (tenantName || (tenantId && Number(tenantId) > 1)) {
+    return [];
+  }
   return AUDIT_SEED_DATA.map(normalizeRow);
 }
