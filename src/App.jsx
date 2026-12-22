@@ -7,6 +7,7 @@ import SearchTrendChart from './components/SearchTrendChart';
 import TokenAnalyticsChart from './components/TokenAnalyticsChart';
 import ResolutionPieChart from './components/ResolutionPieChart';
 import TopTokenUsersCard from './components/TopTokenUsersCard';
+import PolicyGapCard from './components/PolicyGapCard';
 import AuditLogTable from './components/AuditLogTable';
 import QueryDetailModal from './components/QueryDetailModal';
 import TokenAccuracyExplainer from './components/TokenAccuracyExplainer';
@@ -25,12 +26,13 @@ import AdminPortalModal from './components/admin/AdminPortalModal';
 import SuperAdminTenantsPage from './components/superadmin/SuperAdminTenantsPage';
 import ConnectorHubPage from './components/connectors/ConnectorHubPage';
 import JiraTicketsPage from './components/tickets/JiraTicketsPage';
+import PolicyGapsPage from './components/analytics/PolicyGapsPage';
 import UserQuotaIndicator from './components/UserQuotaIndicator';
 import { checkAndDispatchQuotaAlerts, getQuotaConfig, syncQuotaConfigFromServer, evaluateUserDailyQuota } from './services/quotaService';
 import { Bot, Loader2, Code2, Users, Bell, AlertTriangle, RotateCcw, X } from 'lucide-react';
 
 export default function App() {
-  const { isAuthenticated, user, isAdmin, isHR, isSuperAdmin, mustResetPassword, isLoading: isAuthLoading } = useAuth();
+  const { isAuthenticated, user, isAdmin, isHR, canViewOrgAnalytics, isSuperAdmin, mustResetPassword, isLoading: isAuthLoading } = useAuth();
   const [activePage, setActivePage] = useState('analytics'); // 'analytics' | 'customers'
   const [isAdminPortalOpen, setIsAdminPortalOpen] = useState(false);
   const [proactiveAlertNotice, setProactiveAlertNotice] = useState('');
@@ -794,7 +796,7 @@ export default function App() {
         activePage={
           isAdmin
             ? activePage
-            : isHR && (activePage === 'analytics' || activePage === 'jira_tickets')
+            : isHR && (activePage === 'analytics' || activePage === 'jira_tickets' || activePage === 'policy_gaps')
             ? activePage
             : 'analytics'
         }
@@ -810,6 +812,13 @@ export default function App() {
           <SuperAdminTenantsPage theme={theme} />
         ) : (isAdmin || isHR) && activePage === 'jira_tickets' ? (
           <JiraTicketsPage logs={tenantScopedLogs} onRefresh={() => loadData(false)} onSelectTicket={setSelectedLog} isRefreshing={isLoading} />
+        ) : (isAdmin || isHR) && activePage === 'policy_gaps' ? (
+          <PolicyGapsPage
+            logs={tenantScopedLogs}
+            onSelectLog={setSelectedLog}
+            onGoToSources={() => setActivePage('sources')}
+            isAdmin={isAdmin}
+          />
         ) : isAdmin && activePage === 'sources' ? (
           <ConnectorHubPage mode="source_drive" />
         ) : isAdmin && activePage === 'channels' ? (
@@ -978,6 +987,15 @@ export default function App() {
             theme={theme} 
           />
         </div>
+
+        {/* 5b. Policy Gap Dashboard (Top Unanswered Questions for HR & Admin) */}
+        {canViewOrgAnalytics && (
+          <PolicyGapCard
+            logs={filteredLogs}
+            periodLabel={periodLabel}
+            onSelectRow={setSelectedLog}
+          />
+        )}
 
         {/* 6. Query & Execution Audit Log Table */}
         <AuditLogTable 
