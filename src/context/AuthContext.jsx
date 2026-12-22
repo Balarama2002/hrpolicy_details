@@ -158,9 +158,97 @@ export function AuthProvider({ children }) {
   // Sign Out
   const signOut = useCallback(async () => {
     hostingerAuthService.clearSession();
+    try {
+      localStorage.removeItem('hr_companion_last_activity_at');
+    } catch {}
     setUser(null);
     setSession(null);
   }, []);
+
+  // Auto-logout after 10 minutes of UI inactivity
+  useEffect(() => {
+    if (!user) return undefined;
+
+    const INACTIVITY_TIMEOUT_MS = 10 * 60 * 1000;
+    const LAST_ACTIVITY_KEY = 'hr_companion_last_activity_at';
+    let lastRecordedAt = Date.now();
+    let timeoutId = null;
+
+    try {
+      localStorage.setItem(LAST_ACTIVITY_KEY, String(lastRecordedAt));
+    } catch {}
+
+    const triggerInactivityLogout = () => {
+      hostingerAuthService.clearSession();
+      try {
+        localStorage.removeItem(LAST_ACTIVITY_KEY);
+      } catch {}
+      setUser(null);
+      setSession(null);
+      setAuthError('You were signed out automatically due to 10 minutes of inactivity.');
+    };
+
+    const scheduleTimer = (remainingMs) => {
+      if (timeoutId) clearTimeout(timeoutId);
+      timeoutId = setTimeout(triggerInactivityLogout, Math.max(1000, remainingMs));
+    };
+
+    const recordActivity = () => {
+      const now = Date.now();
+      if (now - lastRecordedAt < 2000) return;
+      lastRecordedAt = now;
+      try {
+        localStorage.setItem(LAST_ACTIVITY_KEY, String(now));
+      } catch {}
+      scheduleTimer(INACTIVITY_TIMEOUT_MS);
+    };
+
+    const checkElapsed = () => {
+      let storedAt = lastRecordedAt;
+      try {
+        const raw = Number(localStorage.getItem(LAST_ACTIVITY_KEY));
+        if (raw && raw > storedAt) storedAt = raw;
+      } catch {}
+      const elapsed = Date.now() - storedAt;
+      if (elapsed >= INACTIVITY_TIMEOUT_MS) {
+        triggerInactivityLogout();
+      } else {
+        scheduleTimer(INACTIVITY_TIMEOUT_MS - elapsed);
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        checkElapsed();
+      }
+    };
+
+    const handleStorage = (e) => {
+      if (e.key === LAST_ACTIVITY_KEY && e.newValue) {
+        const val = Number(e.newValue);
+        if (val > lastRecordedAt) {
+          lastRecordedAt = val;
+          scheduleTimer(INACTIVITY_TIMEOUT_MS);
+        }
+      }
+    };
+
+    const events = ['mousedown', 'mousemove', 'keydown', 'scroll', 'touchstart', 'click'];
+    events.forEach((evt) => window.addEventListener(evt, recordActivity, { passive: true }));
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('storage', handleStorage);
+
+    scheduleTimer(INACTIVITY_TIMEOUT_MS);
+    const intervalId = setInterval(checkElapsed, 15000);
+
+    return () => {
+      if (timeoutId) clearTimeout(timeoutId);
+      clearInterval(intervalId);
+      events.forEach((evt) => window.removeEventListener(evt, recordActivity));
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('storage', handleStorage);
+    };
+  }, [user]);
 
   // Admin Portal methods
   const listUsers = useCallback(async () => {

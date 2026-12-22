@@ -6,7 +6,7 @@ import React, { useEffect, useRef } from 'react';
  * Combines a crisp CSS micro-dot grid with a 60fps Canvas layer of flowing
  * aurora-silk waves and subtle drifting constellation nodes.
  */
-export default function AmbientBackground({ theme = 'light' }) {
+export default function AmbientBackground({ theme = 'light', waveVariant = 'default' }) {
   const canvasRef = useRef(null);
   const isDark = theme === 'dark';
 
@@ -89,43 +89,110 @@ export default function AmbientBackground({ theme = 'light' }) {
       ctx.clearRect(0, 0, width, height);
 
       // 1. Flowing Aurora Silk Waves
-      for (let w = 0; w < waves.length; w++) {
-        const wave = waves[w];
-        const baseY = height * wave.yOffset;
-        const phase = elapsed * wave.speed + w * 2.1;
+      if (waveVariant === 'login') {
+        // Sweeping diagonal harmonic waves for the Login page
+        const loginWaves = [
+          {
+            amp: 54,
+            freq: 0.0024,
+            speed: 0.0005,
+            slope: -0.22,
+            yStart: 0.72,
+            lightColor: 'rgba(37, 99, 235, 0.09)',
+            darkColor: 'rgba(59, 130, 246, 0.14)',
+            strokeLight: 'rgba(37, 99, 235, 0.22)',
+            strokeDark: 'rgba(96, 165, 250, 0.28)',
+          },
+          {
+            amp: 42,
+            freq: 0.0019,
+            speed: -0.00045,
+            slope: -0.18,
+            yStart: 0.84,
+            lightColor: 'rgba(99, 102, 241, 0.08)',
+            darkColor: 'rgba(99, 102, 241, 0.12)',
+            strokeLight: 'rgba(99, 102, 241, 0.18)',
+            strokeDark: 'rgba(129, 140, 248, 0.24)',
+          },
+        ];
 
-        ctx.beginPath();
-        ctx.moveTo(0, height);
-        const step = width < 640 ? 24 : 18;
-        for (let x = 0; x <= width + step; x += step) {
-          const y =
-            baseY +
-            Math.sin(x * wave.freq + phase) * wave.amp +
-            Math.cos(x * wave.freq * 0.55 - phase * 0.8) * (wave.amp * 0.45);
-          ctx.lineTo(x, y);
+        for (let w = 0; w < loginWaves.length; w++) {
+          const wave = loginWaves[w];
+          const phase = elapsed * wave.speed + w * 1.8;
+          const step = width < 640 ? 22 : 16;
+
+          ctx.beginPath();
+          ctx.moveTo(0, height);
+          for (let x = 0; x <= width + step; x += step) {
+            const diagY = height * wave.yStart + x * wave.slope;
+            const y =
+              diagY +
+              Math.sin(x * wave.freq + phase) * wave.amp +
+              Math.cos(x * wave.freq * 0.6 - phase * 0.7) * (wave.amp * 0.38);
+            ctx.lineTo(x, y);
+          }
+          ctx.lineTo(width, height);
+          ctx.closePath();
+
+          const grad = ctx.createLinearGradient(0, height * 0.35, width, height);
+          grad.addColorStop(0, isDark ? wave.darkColor : wave.lightColor);
+          grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+          ctx.fillStyle = grad;
+          ctx.fill();
+
+          ctx.beginPath();
+          for (let x = 0; x <= width + step; x += step) {
+            const diagY = height * wave.yStart + x * wave.slope;
+            const y =
+              diagY +
+              Math.sin(x * wave.freq + phase) * wave.amp +
+              Math.cos(x * wave.freq * 0.6 - phase * 0.7) * (wave.amp * 0.38);
+            if (x === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.strokeStyle = isDark ? wave.strokeDark : wave.strokeLight;
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
         }
-        ctx.lineTo(width, height);
-        ctx.closePath();
+      } else {
+        for (let w = 0; w < waves.length; w++) {
+          const wave = waves[w];
+          const baseY = height * wave.yOffset;
+          const phase = elapsed * wave.speed + w * 2.1;
 
-        const grad = ctx.createLinearGradient(0, baseY - wave.amp * 1.5, 0, height);
-        grad.addColorStop(0, isDark ? wave.darkColor : wave.lightColor);
-        grad.addColorStop(0.55, 'rgba(0, 0, 0, 0)');
-        ctx.fillStyle = grad;
-        ctx.fill();
+          ctx.beginPath();
+          ctx.moveTo(0, height);
+          const step = width < 640 ? 24 : 18;
+          for (let x = 0; x <= width + step; x += step) {
+            const y =
+              baseY +
+              Math.sin(x * wave.freq + phase) * wave.amp +
+              Math.cos(x * wave.freq * 0.55 - phase * 0.8) * (wave.amp * 0.45);
+            ctx.lineTo(x, y);
+          }
+          ctx.lineTo(width, height);
+          ctx.closePath();
 
-        // Crisp subtle top ribbon line
-        ctx.beginPath();
-        for (let x = 0; x <= width + step; x += step) {
-          const y =
-            baseY +
-            Math.sin(x * wave.freq + phase) * wave.amp +
-            Math.cos(x * wave.freq * 0.55 - phase * 0.8) * (wave.amp * 0.45);
-          if (x === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
+          const grad = ctx.createLinearGradient(0, baseY - wave.amp * 1.5, 0, height);
+          grad.addColorStop(0, isDark ? wave.darkColor : wave.lightColor);
+          grad.addColorStop(0.55, 'rgba(0, 0, 0, 0)');
+          ctx.fillStyle = grad;
+          ctx.fill();
+
+          // Crisp subtle top ribbon line
+          ctx.beginPath();
+          for (let x = 0; x <= width + step; x += step) {
+            const y =
+              baseY +
+              Math.sin(x * wave.freq + phase) * wave.amp +
+              Math.cos(x * wave.freq * 0.55 - phase * 0.8) * (wave.amp * 0.45);
+            if (x === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.strokeStyle = isDark ? wave.strokeDark : wave.strokeLight;
+          ctx.lineWidth = 1.25;
+          ctx.stroke();
         }
-        ctx.strokeStyle = isDark ? wave.strokeDark : wave.strokeLight;
-        ctx.lineWidth = 1.25;
-        ctx.stroke();
       }
 
       // 2. Drifting AI Constellation Nodes, Links & Translucent Triangle Mesh
@@ -214,7 +281,7 @@ export default function AmbientBackground({ theme = 'light' }) {
       window.removeEventListener('resize', resize);
       if (animationFrameId) cancelAnimationFrame(animationFrameId);
     };
-  }, [isDark]);
+  }, [isDark, waveVariant]);
 
   return (
     <div

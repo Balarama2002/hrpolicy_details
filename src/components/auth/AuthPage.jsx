@@ -28,7 +28,7 @@ export default function AuthPage({ theme = 'dark', onToggleTheme }) {
     <div className="relative min-h-screen w-full flex flex-col justify-between bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 transition-colors duration-300 overflow-hidden font-sans">
 
       {/* Unified Seamless Animated Background Across Both Sides */}
-      <AmbientBackground theme={theme} />
+      <AmbientBackground theme={theme} waveVariant="login" />
       <div
         className="pointer-events-none absolute -top-32 -left-32 w-[560px] h-[560px] rounded-full bg-blue-500/15 dark:bg-blue-600/20 blur-[140px] animate-aurora-slow"
         aria-hidden="true"
