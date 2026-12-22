@@ -78,7 +78,48 @@ const POLICY_TOPIC_RULES = [
   },
 ];
 
-const CATEGORY_COLORS = ['#ec4899', '#6366f1', '#3b82f6', '#f59e0b', '#10b981', '#8b5cf6', '#06b6d4', '#f43f5e'];
+const TOPIC_PALETTE = [
+  {
+    hex: '#ec4899',
+    badge: 'bg-pink-500 text-white',
+    pill: 'bg-pink-500/10 text-pink-700 dark:text-pink-300 border-pink-500/25',
+  },
+  {
+    hex: '#6366f1',
+    badge: 'bg-indigo-500 text-white',
+    pill: 'bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-indigo-500/25',
+  },
+  {
+    hex: '#3b82f6',
+    badge: 'bg-blue-500 text-white',
+    pill: 'bg-blue-500/10 text-blue-700 dark:text-blue-300 border-blue-500/25',
+  },
+  {
+    hex: '#f59e0b',
+    badge: 'bg-amber-500 text-slate-950',
+    pill: 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/25',
+  },
+  {
+    hex: '#10b981',
+    badge: 'bg-emerald-500 text-white',
+    pill: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/25',
+  },
+  {
+    hex: '#8b5cf6',
+    badge: 'bg-violet-500 text-white',
+    pill: 'bg-violet-500/10 text-violet-700 dark:text-violet-300 border-violet-500/25',
+  },
+  {
+    hex: '#06b6d4',
+    badge: 'bg-cyan-500 text-white',
+    pill: 'bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 border-cyan-500/25',
+  },
+  {
+    hex: '#f43f5e',
+    badge: 'bg-rose-500 text-white',
+    pill: 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/25',
+  },
+];
 
 function extractTopicLabel(question) {
   const raw = String(question || '').trim();
@@ -243,6 +284,16 @@ export default function PolicyGapCard({ logs = [], theme = 'light', onSelectRow 
     if (topicChartData.length <= 8) return topicChartData;
     return topicChartData.slice(0, 8);
   }, [topicChartData]);
+
+  const topicColorMap = useMemo(() => {
+    const map = new Map();
+    topicChartData.forEach((entry, idx) => {
+      map.set(entry.topic, TOPIC_PALETTE[idx % TOPIC_PALETTE.length]);
+    });
+    return map;
+  }, [topicChartData]);
+
+  const getTopicColors = (topic) => topicColorMap.get(topic) || TOPIC_PALETTE[0];
 
   return (
     <div className="space-y-5 animate-fadeIn">
@@ -409,7 +460,7 @@ export default function PolicyGapCard({ logs = [], theme = 'light', onSelectRow 
                     {chartTopics.map((entry, idx) => (
                       <Cell
                         key={entry.topic}
-                        fill={CATEGORY_COLORS[idx % CATEGORY_COLORS.length]}
+                        fill={TOPIC_PALETTE[idx % TOPIC_PALETTE.length].hex}
                         fillOpacity={topicFilter === 'all' || topicFilter === entry.topic ? 1 : 0.35}
                       />
                     ))}
@@ -446,7 +497,7 @@ export default function PolicyGapCard({ logs = [], theme = 'light', onSelectRow 
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5 mb-1.5">
-                      <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-pink-500 text-white">
+                      <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${getTopicColors(item.topic).badge}`}>
                         {item.topic}
                       </span>
                       {item.jiraList.map((key) => (
@@ -554,7 +605,7 @@ export default function PolicyGapCard({ logs = [], theme = 'light', onSelectRow 
                     className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
                   >
                     <td className="py-3 px-4 whitespace-nowrap">
-                      <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-pink-500/10 text-pink-700 dark:text-pink-300 border border-pink-500/20">
+                      <span className={`px-2.5 py-1 rounded-full text-[11px] font-bold border ${getTopicColors(item.topic).pill}`}>
                         {item.topic}
                       </span>
                     </td>
