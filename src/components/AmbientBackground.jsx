@@ -38,14 +38,14 @@ export default function AmbientBackground({ theme = 'light' }) {
     resize();
     window.addEventListener('resize', resize);
 
-    // Subtle drifting nodes (kept lightweight for mobile & desktop)
-    const nodeCount = width < 640 ? 16 : 30;
+    // Drifting geometric constellation nodes (kept lightweight for mobile & desktop)
+    const nodeCount = width < 640 ? 26 : 54;
     const nodes = Array.from({ length: nodeCount }, (_, i) => ({
-      x: ((i * 137.5) % 100) * 0.01 * width,
-      y: ((i * 73.1) % 100) * 0.01 * height,
-      vx: (Math.sin(i * 1.7) * 0.22) + (i % 2 === 0 ? 0.08 : -0.08),
-      vy: (Math.cos(i * 2.3) * 0.18) + (i % 3 === 0 ? 0.06 : -0.06),
-      r: 1.4 + (i % 3) * 0.55,
+      x: (((i * 137.508) % 100) * 0.01) * width,
+      y: (((i * 61.803) % 100) * 0.01) * height,
+      vx: Math.sin(i * 1.7) * 0.28 + (i % 2 === 0 ? 0.1 : -0.1),
+      vy: Math.cos(i * 2.3) * 0.24 + (i % 3 === 0 ? 0.08 : -0.08),
+      r: 1.5 + (i % 3) * 0.55,
       phase: i * 0.6,
     }));
 
@@ -128,8 +128,10 @@ export default function AmbientBackground({ theme = 'light' }) {
         ctx.stroke();
       }
 
-      // 2. Drifting AI Constellation Nodes + Links
-      const maxDist = width < 640 ? 115 : 155;
+      // 2. Drifting AI Constellation Nodes, Links & Translucent Triangle Mesh
+      const maxDist = width < 640 ? 140 : 195;
+      const neighbors = Array.from({ length: nodes.length }, () => []);
+
       for (let i = 0; i < nodes.length; i++) {
         const n = nodes[i];
         if (!prefersReducedMotion) {
@@ -140,35 +142,64 @@ export default function AmbientBackground({ theme = 'light' }) {
           if (n.y < -20) n.y = height + 20;
           if (n.y > height + 20) n.y = -20;
         }
+      }
 
-        // Draw links to nearby nodes
+      for (let i = 0; i < nodes.length; i++) {
+        const n = nodes[i];
         for (let j = i + 1; j < nodes.length; j++) {
           const m = nodes[j];
-          const dx = n.x - m.x;
-          const dy = n.y - m.y;
-          const dist = Math.hypot(dx, dy);
+          const dist = Math.hypot(n.x - m.x, n.y - m.y);
           if (dist < maxDist) {
-            const alpha = (1 - dist / maxDist) * (isDark ? 0.22 : 0.16);
+            neighbors[i].push({ idx: j, dist });
+
+            // Draw edge
+            const edgeAlpha = (1 - dist / maxDist) * (isDark ? 0.26 : 0.20);
             ctx.beginPath();
             ctx.moveTo(n.x, n.y);
             ctx.lineTo(m.x, m.y);
             ctx.strokeStyle = isDark
-              ? `rgba(129, 140, 248, ${alpha})`
-              : `rgba(59, 130, 246, ${alpha})`;
+              ? `rgba(129, 140, 248, ${edgeAlpha})`
+              : `rgba(59, 130, 246, ${edgeAlpha})`;
             ctx.lineWidth = 1;
             ctx.stroke();
           }
         }
+      }
+
+      // Fill subtle translucent triangles where 3 nodes connect
+      for (let i = 0; i < nodes.length; i++) {
+        const adj = neighbors[i];
+        for (let a = 0; a < adj.length; a++) {
+          for (let b = a + 1; b < adj.length; b++) {
+            const j = adj[a].idx;
+            const k = adj[b].idx;
+            const dJK = Math.hypot(nodes[j].x - nodes[k].x, nodes[j].y - nodes[k].y);
+            if (dJK < maxDist) {
+              const avgRatio = 1 - (adj[a].dist + adj[b].dist + dJK) / (3 * maxDist);
+              const triAlpha = Math.max(0.01, avgRatio * (isDark ? 0.085 : 0.055));
+              ctx.beginPath();
+              ctx.moveTo(nodes[i].x, nodes[i].y);
+              ctx.lineTo(nodes[j].x, nodes[j].y);
+              ctx.lineTo(nodes[k].x, nodes[k].y);
+              ctx.closePath();
+              ctx.fillStyle = isDark
+                ? `rgba(99, 102, 241, ${triAlpha})`
+                : `rgba(59, 130, 246, ${triAlpha})`;
+              ctx.fill();
+            }
+          }
+        }
 
         // Draw node dot with soft pulse
+        const n = nodes[i];
         const pulse = prefersReducedMotion
           ? 1
           : 0.75 + 0.25 * Math.sin(elapsed * 0.002 + n.phase);
         ctx.beginPath();
         ctx.arc(n.x, n.y, n.r, 0, Math.PI * 2);
         ctx.fillStyle = isDark
-          ? `rgba(147, 197, 253, ${0.42 * pulse})`
-          : `rgba(37, 99, 235, ${0.28 * pulse})`;
+          ? `rgba(147, 197, 253, ${0.46 * pulse})`
+          : `rgba(37, 99, 235, ${0.32 * pulse})`;
         ctx.fill();
       }
 
