@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import Navbar from './components/Navbar';
+import AmbientBackground from './components/AmbientBackground';
 import TimeFilter from './components/TimeFilter';
 import KpiCards from './components/KpiCards';
 import SearchTrendChart from './components/SearchTrendChart';
@@ -736,8 +737,11 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col font-sans transition-colors duration-200">
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col font-sans transition-colors duration-200 relative">
       
+      {/* Subtle Animated Ambient Background (non-intrusive, behind all dashboard content) */}
+      <AmbientBackground theme={theme} />
+
       {/* 1. Header / Navbar with Theme Toggle & Admin Portal */}
       <Navbar
         onOpenAdminPortal={() => setIsAdminPortalOpen(true)}
@@ -747,7 +751,7 @@ export default function App() {
       />
 
       {/* 2. Main Dashboard Content (Spacious Top with Above-the-Fold Chart View) */}
-      <main className="flex-1 w-full max-w-[1850px] mx-auto px-4 sm:px-6 lg:px-10 xl:px-12 py-5 space-y-4 sm:space-y-5">
+      <main className="relative z-10 flex-1 w-full max-w-[1850px] mx-auto px-4 sm:px-6 lg:px-10 xl:px-12 py-5 space-y-4 sm:space-y-5">
         
         {/* Personal Scope Indicator for Technical Staff */}
         {!canViewOrgAnalytics && (() => {
@@ -972,7 +976,7 @@ export default function App() {
       </main>
 
       {/* 8. Footer (Full Width) */}
-      <footer className="border-t border-slate-200 dark:border-slate-900 bg-white/80 dark:bg-slate-950/80 py-4 text-center text-xs text-slate-500 transition-colors duration-200">
+      <footer className="relative z-10 border-t border-slate-200 dark:border-slate-900 bg-white/80 dark:bg-slate-950/80 py-4 text-center text-xs text-slate-500 transition-colors duration-200">
         <div className="w-full max-w-[1850px] mx-auto px-4 sm:px-6 lg:px-10 xl:px-12">
           <p>
             TGH HR Assistance Agent Analytics • Enterprise AI Telemetry & Governance
