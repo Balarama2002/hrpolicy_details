@@ -476,6 +476,15 @@ function resolveCanonicalEmployee(rawName, rawEmail, directoryUsers = []) {
   const cleanEmail = String(rawEmail || '').trim().toLowerCase();
   const rawTokens = normalizeNameTokens(cleanName);
 
+  // If the n8n Data Table log already includes an email, trust the Data Table's exact name & email
+  if (cleanEmail) {
+    return {
+      key: cleanEmail,
+      name: cleanName,
+      email: cleanEmail,
+    };
+  }
+
   const candidates = [];
   const seenEmails = new Set();
 
@@ -492,24 +501,13 @@ function resolveCanonicalEmployee(rawName, rawEmail, directoryUsers = []) {
     });
   });
 
-  if (cleanEmail) {
-    const byEmail = candidates.find((c) => c.email === cleanEmail);
-    if (byEmail) {
-      return {
-        key: byEmail.email,
-        name: byEmail.fullName,
-        email: byEmail.email,
-      };
-    }
-  }
-
   const lowerName = cleanName.toLowerCase();
   const byExactName = candidates.find((c) => c.fullName.toLowerCase() === lowerName);
   if (byExactName) {
     return {
       key: byExactName.email || byExactName.fullName.toLowerCase(),
       name: byExactName.fullName,
-      email: byExactName.email || cleanEmail,
+      email: byExactName.email || 'No email in log',
     };
   }
 
@@ -529,16 +527,16 @@ function resolveCanonicalEmployee(rawName, rawEmail, directoryUsers = []) {
       return {
         key: bestMatch.email || bestMatch.fullName.toLowerCase(),
         name: bestMatch.fullName,
-        email: bestMatch.email || cleanEmail,
+        email: bestMatch.email || 'No email in log',
       };
     }
   }
 
-  const fallbackKey = cleanEmail || (rawTokens.length > 0 ? [...rawTokens].sort().join('_') : lowerName);
+  const fallbackKey = rawTokens.length > 0 ? [...rawTokens].sort().join('_') : lowerName;
   return {
     key: fallbackKey,
     name: cleanName,
-    email: cleanEmail || 'No email in log',
+    email: 'No email in log',
   };
 }
 
