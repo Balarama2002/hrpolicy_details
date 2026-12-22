@@ -7,6 +7,7 @@ import SearchTrendChart from './components/SearchTrendChart';
 import TokenAnalyticsChart from './components/TokenAnalyticsChart';
 import ResolutionPieChart from './components/ResolutionPieChart';
 import TopTokenUsersCard from './components/TopTokenUsersCard';
+import PolicyGapCard from './components/PolicyGapCard';
 import AuditLogTable from './components/AuditLogTable';
 import JiraTicketsTab from './components/JiraTicketsTab';
 import QueryDetailModal from './components/QueryDetailModal';
@@ -956,6 +957,15 @@ export default function App() {
             theme={theme} 
           />
         </div>
+
+        {/* 5b. Policy Gap Dashboard (Top Unanswered Questions for HR & Admin) */}
+        {canViewOrgAnalytics && (
+          <PolicyGapCard
+            logs={filteredLogs}
+            periodLabel={periodLabel}
+            onSelectRow={setSelectedLog}
+          />
+        )}
 
         {/* 6. Query & Execution Audit Log Table */}
         <AuditLogTable 
