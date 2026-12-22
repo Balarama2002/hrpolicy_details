@@ -110,8 +110,8 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
         refDate = new Date(latestLog.createdAt);
       }
     }
-    return evaluateTodayQuotaUsage(logs, quotaConfig, refDate);
-  }, [logs, quotaConfig, viewDateMode, quotaVersion]);
+    return evaluateTodayQuotaUsage(logs, quotaConfig, refDate, users);
+  }, [logs, quotaConfig, viewDateMode, quotaVersion, users]);
 
   const quotaViolationsCount = useMemo(() => {
     return quotaUsageData.filter(u => u.isExceeded).length;

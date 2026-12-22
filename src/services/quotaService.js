@@ -5,6 +5,7 @@
  */
 
 import { getProxiedUrl, getWebhookAuthHeaders } from './n8nApi.js';
+import { EMPLOYEE_DIRECTORY } from '../data/employeeDirectory';
 
 const QUOTA_CONFIG_KEY = 'tgh_quota_config';
 const QUOTA_ALERTS_HISTORY_KEY = 'tgh_quota_alerts_history';
@@ -462,11 +463,90 @@ export function matchesUserIdentifier(user, candidateName = '', candidateEmail =
   return false;
 }
 
+function normalizeNameTokens(name) {
+  return String(name || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 2);
+}
+
+function resolveCanonicalEmployee(rawName, rawEmail, directoryUsers = []) {
+  const cleanName = String(rawName || 'Unknown Employee').trim();
+  const cleanEmail = String(rawEmail || '').trim().toLowerCase();
+  const rawTokens = normalizeNameTokens(cleanName);
+
+  const candidates = [];
+  const seenEmails = new Set();
+
+  [...(directoryUsers || []), ...(EMPLOYEE_DIRECTORY || [])].forEach((u) => {
+    const email = String(u?.email || '').trim().toLowerCase();
+    const fullName = String(u?.full_name || u?.name || '').trim();
+    if (!email && !fullName) return;
+    if (email && seenEmails.has(email)) return;
+    if (email) seenEmails.add(email);
+    candidates.push({
+      email,
+      fullName: fullName || email.split('@')[0],
+      tokens: normalizeNameTokens(fullName),
+    });
+  });
+
+  if (cleanEmail) {
+    const byEmail = candidates.find((c) => c.email === cleanEmail);
+    if (byEmail) {
+      return {
+        key: byEmail.email,
+        name: byEmail.fullName,
+        email: byEmail.email,
+      };
+    }
+  }
+
+  const lowerName = cleanName.toLowerCase();
+  const byExactName = candidates.find((c) => c.fullName.toLowerCase() === lowerName);
+  if (byExactName) {
+    return {
+      key: byExactName.email || byExactName.fullName.toLowerCase(),
+      name: byExactName.fullName,
+      email: byExactName.email || cleanEmail,
+    };
+  }
+
+  if (rawTokens.length >= 2) {
+    let bestMatch = null;
+    let bestScore = 0;
+    for (const c of candidates) {
+      if (c.tokens.length < 2) continue;
+      const overlap = rawTokens.filter((t) => c.tokens.includes(t)).length;
+      const minLen = Math.min(rawTokens.length, c.tokens.length);
+      if (overlap >= 2 && overlap / minLen >= 0.65 && overlap > bestScore) {
+        bestScore = overlap;
+        bestMatch = c;
+      }
+    }
+    if (bestMatch) {
+      return {
+        key: bestMatch.email || bestMatch.fullName.toLowerCase(),
+        name: bestMatch.fullName,
+        email: bestMatch.email || cleanEmail,
+      };
+    }
+  }
+
+  const fallbackKey = cleanEmail || (rawTokens.length > 0 ? [...rawTokens].sort().join('_') : lowerName);
+  return {
+    key: fallbackKey,
+    name: cleanName,
+    email: cleanEmail || 'No email in log',
+  };
+}
+
 /**
  * Aggregates today's usage per employee and evaluates against daily limits.
  * Honors Admin Quota Resets: queries made prior to an admin reset are excluded.
  */
-export function evaluateTodayQuotaUsage(logs = [], quotaConfig = getQuotaConfig(), refDate = new Date()) {
+export function evaluateTodayQuotaUsage(logs = [], quotaConfig = getQuotaConfig(), refDate = new Date(), directoryUsers = []) {
   const refYear = refDate.getFullYear();
   const refMonth = refDate.getMonth();
   const refDay = refDate.getDate();
@@ -483,13 +563,17 @@ export function evaluateTodayQuotaUsage(logs = [], quotaConfig = getQuotaConfig(
   logs.forEach((log) => {
     const d = new Date(log.createdAt);
     if (d.getFullYear() === refYear && d.getMonth() === refMonth && d.getDate() === refDay) {
-      const name = (log.name || log.NAME || log.user_name || log.EmployeeName || 'Unknown Employee').trim();
-      const email = log.user_email || log.EMAIL || log.email || `${name.toLowerCase().replace(/\s+/g, '.')}@techygeekhub.com`;
+      const rawName = (log.name || log.NAME || log.user_name || log.EmployeeName || 'Unknown Employee').trim();
+      const rawEmail = (log.user_email || log.EMAIL || log.email || '').trim();
+      const canonical = resolveCanonicalEmployee(rawName, rawEmail, directoryUsers);
+      const empKey = canonical.key;
+      const name = canonical.name;
+      const email = canonical.email;
       const logTime = d.getTime();
 
       // Ensure employee record always exists so it displays in telemetry table even if count is 0
-      if (!employeeUsage[name]) {
-        employeeUsage[name] = {
+      if (!employeeUsage[empKey]) {
+        employeeUsage[empKey] = {
           name,
           email,
           todayQueries: 0,
@@ -501,7 +585,7 @@ export function evaluateTodayQuotaUsage(logs = [], quotaConfig = getQuotaConfig(
         };
       }
 
-      employeeUsage[name].rawTotalQueries++;
+      employeeUsage[empKey].rawTotalQueries++;
 
       // Check global admin reset: ignore logs that occurred prior to global reset
       if (globalResetTime && logTime <= globalResetTime) return;
@@ -509,18 +593,18 @@ export function evaluateTodayQuotaUsage(logs = [], quotaConfig = getQuotaConfig(
       // Check per-employee admin reset using strict matching (email or exact full name)
       let empResetTime = 0;
       for (const [key, resetObj] of Object.entries(resets || {})) {
-        if (matchesResetRecord(key, resetObj, name, email)) {
+        if (matchesResetRecord(key, resetObj, name, email) || matchesResetRecord(key, resetObj, rawName, rawEmail)) {
           const t = resetObj?.resetTimestamp || (resetObj?.resetAt ? new Date(resetObj.resetAt).getTime() : 0);
           if (t > empResetTime) empResetTime = t;
         }
       }
       if (empResetTime && logTime <= empResetTime) return;
 
-      employeeUsage[name].todayQueries++;
+      employeeUsage[empKey].todayQueries++;
       const rowTokens = log.totalTokens || ((log.promptTokens || 0) + (log.completionTokens || 0)) || 0;
-      employeeUsage[name].todayTokens += rowTokens;
-      employeeUsage[name].promptTokens += (log.promptTokens || 0);
-      employeeUsage[name].completionTokens += (log.completionTokens || 0);
+      employeeUsage[empKey].todayTokens += rowTokens;
+      employeeUsage[empKey].promptTokens += (log.promptTokens || 0);
+      employeeUsage[empKey].completionTokens += (log.completionTokens || 0);
     }
   });
 
