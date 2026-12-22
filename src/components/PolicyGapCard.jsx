@@ -68,17 +68,15 @@ const POLICY_TOPIC_RULES = [
     topic: 'Compliance & Conduct',
     keywords: ['posh', 'harassment', 'compliance', 'code of conduct', 'nda', 'moonlighting', 'grievance', 'disciplinary', 'ethics'],
   },
+  {
+    topic: 'Employee Directory & Contacts',
+    keywords: ['phone number', 'contact number', 'mobile number', 'email id', 'directory', 'employee count', 'reporting manager'],
+  },
+  {
+    topic: 'Bench, Projects & Grades',
+    keywords: ['bench', 'grade', 'grades', 'project', 'mock', 'allocation'],
+  },
 ];
-
-const STOP_WORDS = new Set([
-  'what', 'whats', 'which', 'where', 'when', 'why', 'how', 'who', 'whom',
-  'is', 'are', 'was', 'were', 'am', 'be', 'been', 'being',
-  'do', 'does', 'did', 'can', 'could', 'would', 'should', 'will', 'shall', 'may', 'might',
-  'the', 'a', 'an', 'and', 'or', 'but', 'if', 'in', 'on', 'at', 'to', 'for', 'of', 'with', 'from', 'by', 'about', 'as',
-  'i', 'me', 'my', 'we', 'our', 'you', 'your', 'they', 'their', 'it', 'its', 'this', 'that', 'these', 'those',
-  'any', 'some', 'all', 'please', 'tell', 'know', 'want', 'need', 'get', 'give', 'share', 'explain', 'help',
-  'policy', 'policies', 'company', 'hr', 'agent', 'companion', 'detail', 'details', 'info', 'information', 'doc', 'document',
-]);
 
 const CATEGORY_COLORS = ['#ec4899', '#6366f1', '#3b82f6', '#f59e0b', '#10b981', '#8b5cf6', '#06b6d4', '#f43f5e'];
 
@@ -92,18 +90,7 @@ function extractTopicLabel(question) {
     }
   }
 
-  const words = raw
-    .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, ' ')
-    .split(/\s+/)
-    .filter((w) => w.length >= 3 && !STOP_WORDS.has(w));
-
-  if (words.length === 0) return 'General HR Queries';
-
-  return words
-    .slice(0, 3)
-    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-    .join(' ');
+  return 'Other / Miscellaneous';
 }
 
 function normalizeQuestionKey(question) {
@@ -252,7 +239,10 @@ export default function PolicyGapCard({ logs = [], theme = 'light', onSelectRow 
     URL.revokeObjectURL(url);
   };
 
-  const chartHeight = Math.max(220, topicChartData.length * 46);
+  const chartTopics = useMemo(() => {
+    if (topicChartData.length <= 8) return topicChartData;
+    return topicChartData.slice(0, 8);
+  }, [topicChartData]);
 
   return (
     <div className="space-y-5 animate-fadeIn">
@@ -363,17 +353,17 @@ export default function PolicyGapCard({ logs = [], theme = 'light', onSelectRow 
             )}
           </div>
 
-          {topicChartData.length === 0 ? (
-            <div className="flex-1 min-h-[200px] flex items-center justify-center text-xs text-slate-500 dark:text-slate-400">
+          {chartTopics.length === 0 ? (
+            <div className="flex-1 min-h-[260px] flex items-center justify-center text-xs text-slate-500 dark:text-slate-400">
               No policy gaps detected.
             </div>
           ) : (
-            <div className="w-full" style={{ height: chartHeight }}>
+            <div className="w-full h-[290px] sm:h-[320px]">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart
-                  data={topicChartData}
+                  data={chartTopics}
                   layout="vertical"
-                  margin={{ top: 8, right: 20, left: 10, bottom: 8 }}
+                  margin={{ top: 6, right: 20, left: 6, bottom: 6 }}
                 >
                   <CartesianGrid
                     strokeDasharray="3 3"
@@ -408,7 +398,7 @@ export default function PolicyGapCard({ logs = [], theme = 'light', onSelectRow 
                     dataKey="count"
                     name="Unanswered Queries"
                     radius={[0, 8, 8, 0]}
-                    barSize={28}
+                    barSize={24}
                     className="cursor-pointer"
                     onClick={(data) => {
                       if (data?.topic) {
@@ -416,7 +406,7 @@ export default function PolicyGapCard({ logs = [], theme = 'light', onSelectRow 
                       }
                     }}
                   >
-                    {topicChartData.map((entry, idx) => (
+                    {chartTopics.map((entry, idx) => (
                       <Cell
                         key={entry.topic}
                         fill={CATEGORY_COLORS[idx % CATEGORY_COLORS.length]}
