@@ -239,19 +239,25 @@ export function getProxiedUrl(targetUrl) {
   return cleanTarget;
 }
 
-// Optional client-side Basic Auth header (when configured in SettingsModal);
-// otherwise server/Vite proxy injects N8N_WEBHOOK_BASIC_USER / N8N_WEBHOOK_BASIC_PASS from env.
+// Includes X-Auth-Token for authenticated /api/proxy requests plus optional Basic Auth override
 export function getWebhookAuthHeaders(config = getStoredConfig()) {
+  const headers = {};
+  try {
+    const rawSession = localStorage.getItem('tgh_hostinger_user_session');
+    const parsed = rawSession ? JSON.parse(rawSession) : null;
+    if (parsed?.token) {
+      headers['X-Auth-Token'] = parsed.token;
+    }
+  } catch {}
+
   const user = String(config?.webhookBasicUser || '').trim();
   const pass = String(config?.webhookBasicPass || '');
-  if (!user && !pass) return {};
-  try {
-    return {
-      Authorization: `Basic ${btoa(`${user}:${pass}`)}`,
-    };
-  } catch {
-    return {};
+  if (user || pass) {
+    try {
+      headers.Authorization = `Basic ${btoa(`${user}:${pass}`)}`;
+    } catch {}
   }
+  return headers;
 }
 
 // Test n8n REST API Connection
@@ -268,9 +274,11 @@ export async function testN8nConnection(baseUrl, apiKey) {
   const proxiedUrl = getProxiedUrl(`${cleanBase}/api/v1/workflows?limit=1`);
 
   try {
+    const sessionHeaders = getWebhookAuthHeaders();
     const res = await fetch(proxiedUrl, {
       method: 'GET',
       headers: {
+        ...(sessionHeaders['X-Auth-Token'] ? { 'X-Auth-Token': sessionHeaders['X-Auth-Token'] } : {}),
         'X-N8N-API-KEY': apiKey,
         'Accept': 'application/json',
       },

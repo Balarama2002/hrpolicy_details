@@ -1442,17 +1442,72 @@ function getN8nWebhookBasicAuthHeader() {
   return '';
 }
 
+const ALLOWED_PROXY_WEBHOOK_PATHS = new Set([
+  '/webhook/hr-agent-analytics-live',
+  '/webhook/quota-alert',
+  '/webhook/tgh-software-solutions-quota-alert',
+]);
+
+function isAllowedProxyTarget(rawUrl, session) {
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl));
+  } catch {
+    return { allowed: false, reason: 'Invalid target URL' };
+  }
+
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return { allowed: false, reason: 'Unsupported protocol' };
+  }
+
+  const configuredFeedUrl = process.env.N8N_WEBHOOK_URL || 'https://n8n.srv1901759.hstgr.cloud/webhook/hr-agent-analytics-live';
+  let allowedHost = 'n8n.srv1901759.hstgr.cloud';
+  try {
+    allowedHost = new URL(configuredFeedUrl).hostname.toLowerCase();
+  } catch {}
+
+  const targetHost = parsed.hostname.toLowerCase();
+  if (targetHost !== allowedHost) {
+    return { allowed: false, reason: 'Target host is not in allowlist' };
+  }
+
+  const pathname = parsed.pathname.replace(/\/+$/, '');
+  if (ALLOWED_PROXY_WEBHOOK_PATHS.has(pathname)) {
+    return { allowed: true };
+  }
+
+  // Allow n8n REST API test connection only for authenticated admins
+  if (pathname === '/api/v1/workflows' && String(session?.role || '').toLowerCase() === 'admin') {
+    return { allowed: true };
+  }
+
+  return { allowed: false, reason: 'Target path is not in allowlist' };
+}
+
 app.use('/api/proxy', async (req, res) => {
   try {
+    const session = verifySessionToken(req);
+    if (!session) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+
     const targetUrl = req.query.url;
     if (!targetUrl) {
       return res.status(400).json({ error: 'Missing target url parameter' });
+    }
+
+    const check = isAllowedProxyTarget(targetUrl, session);
+    if (!check.allowed) {
+      console.warn(`[Proxy Blocked] user=${session.email} reason="${check.reason}" url="${targetUrl}"`);
+      return res.status(403).json({ error: `Forbidden: ${check.reason}` });
     }
 
     const headers = { ...req.headers };
     delete headers.host;
     delete headers.origin;
     delete headers.referer;
+    delete headers.cookie;
+    delete headers['x-auth-token'];
     delete headers['content-length'];
 
     const basicAuth = getN8nWebhookBasicAuthHeader();

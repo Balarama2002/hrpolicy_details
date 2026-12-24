@@ -15,11 +15,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     exit(0);
 }
 
-// Credentials from environment or default VPS/hPanel values
+// Credentials from environment variables (no hardcoded fallback passwords)
 define('DB_HOST', getenv('DB_HOST') ?: 'localhost');
 define('DB_NAME', getenv('DB_NAME') ?: 'hr_analytics');
 define('DB_USER', getenv('DB_USER') ?: 'tgh_user');
-define('DB_PASS', getenv('DB_PASS') ?: 'TghUserPass2026!');
+define('DB_PASS', getenv('DB_PASS') ?: (getenv('DB_PASSWORD') ?: ''));
 define('DB_CHARSET', 'utf8mb4');
 
 /**
@@ -34,13 +34,12 @@ function getDbConnection() {
         return $pdo;
     }
 
+    $rootPass = getenv('DB_ROOT_PASSWORD') ?: '';
     $candidates = [
-        // Candidate 1: Standard Hostinger VPS Docker credentials
+        // Candidate 1: Configured environment credentials
         ['host' => DB_HOST, 'db' => DB_NAME, 'user' => DB_USER, 'pass' => DB_PASS],
-        // Candidate 2: Environment variables
-        ['host' => getenv('DB_HOST') ?: 'localhost', 'db' => 'hr_analytics', 'user' => 'root', 'pass' => 'TghRootSecure2026!'],
-        // Candidate 3: Default root on localhost
-        ['host' => 'localhost', 'db' => 'hr_analytics', 'user' => 'root', 'pass' => ''],
+        // Candidate 2: Root credentials if provided via environment
+        ['host' => getenv('DB_HOST') ?: 'localhost', 'db' => DB_NAME, 'user' => 'root', 'pass' => $rootPass],
     ];
 
     $options = [
