@@ -185,7 +185,6 @@ export function AuthProvider({ children }) {
       } catch {}
       setUser(null);
       setSession(null);
-      setAuthError('You were signed out automatically due to 10 minutes of inactivity.');
     };
 
     const scheduleTimer = (remainingMs) => {
