@@ -266,7 +266,11 @@ export default function PolicyGapCard({ logs = [], theme = 'light', onSelectRow 
 
   const handleExportCsv = () => {
     const headers = ['Topic', 'Question', 'Employee', 'Email', 'Status', 'Feedback', 'JIRA Ticket', 'Created At'];
-    const escape = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const escape = (v) => {
+      const str = String(v ?? '');
+      const safe = /^[\s]*[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
     const rows = filteredQueries.map((g) => [
       escape(g.topic),
       escape(g.questionText),

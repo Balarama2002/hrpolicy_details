@@ -22,14 +22,13 @@ import {
 import { EMPLOYEE_DIRECTORY } from './data/employeeDirectory';
 import { useAuth } from './context/AuthContext';
 import AuthPage from './components/auth/AuthPage';
-import ForceResetPasswordModal from './components/auth/ForceResetPasswordModal';
 import AdminPortalModal from './components/admin/AdminPortalModal';
 import UserQuotaIndicator from './components/UserQuotaIndicator';
 import { checkAndDispatchQuotaAlerts, getQuotaConfig, syncQuotaConfigFromServer, evaluateUserDailyQuota } from './services/quotaService';
 import { Bot, Loader2, Code2, Users, Bell, AlertTriangle, RotateCcw, X, Ticket, BarChart3, BookOpen } from 'lucide-react';
 
 export default function App() {
-  const { isAuthenticated, user, isAdmin, isHR, canViewOrgAnalytics, canViewJiraTickets, mustResetPassword, isLoading: isAuthLoading } = useAuth();
+  const { isAuthenticated, user, isAdmin, isHR, canViewOrgAnalytics, canViewJiraTickets, isLoading: isAuthLoading } = useAuth();
   const [activeView, setActiveView] = useState('analytics');
   const [isAdminPortalOpen, setIsAdminPortalOpen] = useState(false);
   const [proactiveAlertNotice, setProactiveAlertNotice] = useState('');
@@ -71,8 +70,9 @@ export default function App() {
     setTheme(prev => prev === 'dark' ? 'light' : 'dark');
   };
 
-  // Load audit data (silent background polling every 8s)
+  // Load audit data (only when authenticated; silent background polling every 8s)
   const loadData = async (silent = false) => {
+    if (!isAuthenticated) return;
     if (!silent) setIsLoading(true);
 
     try {
@@ -85,15 +85,17 @@ export default function App() {
         setQuotaTick(t => t + 1);
       } catch {}
 
-      // Proactively check for daily message/token limit breaches & trigger Teams alerts
-      checkAndDispatchQuotaAlerts(data).then((triggered) => {
-        if (triggered && triggered.length > 0) {
-          const names = triggered.map(t => t.name).join(', ');
-          setProactiveAlertNotice(`⚠️ Teams Alert Sent: ${names} exceeded daily limits today. Check Admin Portal.`);
-        }
-      }).catch(() => {});
+      // Proactively check for daily message/token limit breaches & trigger Teams alerts (admin only)
+      if (isAdmin) {
+        checkAndDispatchQuotaAlerts(data).then((triggered) => {
+          if (triggered && triggered.length > 0) {
+            const names = triggered.map(t => t.name).join(', ');
+            setProactiveAlertNotice(`⚠️ Teams Alert Sent: ${names} exceeded daily limits today. Check Admin Portal.`);
+          }
+        }).catch(() => {});
+      }
 
-      if (config.apiKey && config.baseUrl) {
+      if (isAdmin && config.apiKey && config.baseUrl) {
         try {
           await testN8nConnection(config.baseUrl, config.apiKey);
           setIsConnected(true);
@@ -109,15 +111,19 @@ export default function App() {
   };
 
   useEffect(() => {
+    if (!isAuthenticated) {
+      setLogs([]);
+      return;
+    }
     loadData();
 
-    // Auto-poll every 8 seconds if live connection or user enabled
+    // Auto-poll every 8 seconds if authenticated
     const interval = setInterval(() => {
       loadData(true);
     }, 8000);
 
     return () => clearInterval(interval);
-  }, [config]);
+  }, [config, isAuthenticated, isAdmin]);
 
   // Listen for Admin Quota Resets in real time
   useEffect(() => {
@@ -145,28 +151,16 @@ export default function App() {
     if (canViewOrgAnalytics) return logs;
     const userFullName = (user?.full_name || user?.user_metadata?.full_name || user?.name || '').trim().toLowerCase();
     const userEmail = (user?.email || '').trim().toLowerCase();
-    const usernamePart = userEmail.split('@')[0].toLowerCase();
-    
-    // Split user's name into word tokens (e.g. "Hanish Thatikonda" -> ["hanish", "thatikonda"])
-    const userParts = userFullName ? userFullName.split(/\s+/).filter(p => p.length >= 3) : [];
 
     return logs.filter((item) => {
-      const logName = (item.name || item.user_name || item.NAME || item.EmployeeName || '').trim().toLowerCase();
       const logEmail = (item.user_email || item.EMAIL || item.email || '').trim().toLowerCase();
-
-      // 1. Exact or substring match on full name
-      if (userFullName && logName) {
-        if (logName.includes(userFullName) || userFullName.includes(logName)) return true;
-        // Check if individual first/last name matches (e.g. "hanish" in "hanish thatikonda")
-        if (userParts.some(part => logName.includes(part))) return true;
+      if (userEmail && logEmail) {
+        return logEmail === userEmail;
       }
 
-      // 2. Direct corporate email match
-      if (userEmail && logEmail && logEmail === userEmail) return true;
-
-      // 3. Username prefix match (e.g. "hanish" from "hanish@techygeekhub.com" matches "Hanish Thatikonda")
-      if (usernamePart && logName) {
-        if (logName.includes(usernamePart) || usernamePart.includes(logName)) return true;
+      const logName = (item.name || item.user_name || item.NAME || item.EmployeeName || '').trim().toLowerCase();
+      if (userFullName && logName) {
+        return logName === userFullName;
       }
 
       return false;
@@ -1021,7 +1015,6 @@ export default function App() {
           logs={logs}
         />
       )}
-      <ForceResetPasswordModal isOpen={mustResetPassword} />
       {selectedLog && (
         <QueryDetailModal
           log={selectedLog}

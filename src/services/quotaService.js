@@ -428,36 +428,11 @@ export function matchesUserIdentifier(user, candidateName = '', candidateEmail =
   const cUsername = cEmail ? cEmail.split('@')[0].toLowerCase() : '';
 
   // 1. Direct corporate email match
-  if (userEmail && cEmail && userEmail === cEmail) return true;
+  if (userEmail && cEmail) return userEmail === cEmail;
 
-  // 2. Direct string equality or exact substring
+  // 2. Exact full name equality when email is unavailable
   if (userFullName && cName) {
-    if (userFullName === cName) return true;
-    if (cName.includes(userFullName) || userFullName.includes(cName)) return true;
-  }
-
-  // 3. Multi-word token overlap (handles inverted name components e.g. "Bala Rama Cherukuri" <-> "Cherukuri Bala Rama Krishna")
-  if (userFullName && cName) {
-    const userWords = userFullName.split(/\s+/).filter(w => w.length >= 3);
-    const candWords = cName.split(/\s+/).filter(w => w.length >= 3);
-
-    if (userWords.length > 0 && candWords.length > 0) {
-      const matches = userWords.filter(w => candWords.includes(w) || cName.includes(w));
-      if (matches.length >= 1 && (userWords.some(w => cName.includes(w)) || candWords.some(w => userFullName.includes(w)))) {
-        return true;
-      }
-    }
-  }
-
-  // 4. Email username prefix vs candidate name or email
-  if (usernamePart && cName) {
-    if (cName.includes(usernamePart) || usernamePart.includes(cName)) return true;
-  }
-  if (cUsername && userFullName) {
-    if (userFullName.includes(cUsername) || cUsername.includes(userFullName)) return true;
-  }
-  if (usernamePart && cEmail) {
-    if (cEmail.startsWith(usernamePart) || (cUsername && usernamePart.startsWith(cUsername))) return true;
+    return userFullName === cName;
   }
 
   return false;

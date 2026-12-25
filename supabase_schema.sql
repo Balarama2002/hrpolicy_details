@@ -24,27 +24,30 @@ CREATE TABLE IF NOT EXISTS public."User information" (
 -- 2. Enable Row Level Security (RLS)
 ALTER TABLE public."User information" ENABLE ROW LEVEL SECURITY;
 
--- 3. Policy: Allow anon & authenticated roles to insert during registration
+-- 3. Policy: Allow authenticated users to insert only their own row
 DROP POLICY IF EXISTS "Allow user registration insert" ON public."User information";
 CREATE POLICY "Allow user registration insert"
     ON public."User information"
     FOR INSERT
-    WITH CHECK (true);
+    TO authenticated
+    WITH CHECK (auth.uid() = auth_user_id);
 
--- 4. Policy: Allow users to view their own profile information
+-- 4. Policy: Allow authenticated users to view only their own profile
 DROP POLICY IF EXISTS "Allow users to view own profile" ON public."User information";
 CREATE POLICY "Allow users to view own profile"
     ON public."User information"
     FOR SELECT
-    USING (true);
+    TO authenticated
+    USING (auth.uid() = auth_user_id);
 
--- 5. Policy: Allow users to update their own profile / login timestamps
+-- 5. Policy: Allow authenticated users to update only their own profile
 DROP POLICY IF EXISTS "Allow users to update own profile" ON public."User information";
 CREATE POLICY "Allow users to update own profile"
     ON public."User information"
     FOR UPDATE
-    USING (true)
-    WITH CHECK (true);
+    TO authenticated
+    USING (auth.uid() = auth_user_id)
+    WITH CHECK (auth.uid() = auth_user_id);
 
 -- ============================================================
 -- Security Notes:

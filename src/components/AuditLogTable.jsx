@@ -66,24 +66,29 @@ export default function AuditLogTable({ logs = [], onSelectRow }) {
     }
   };
 
-  // Export to CSV
+  // Export to CSV (neutralizes spreadsheet formula injection)
   const handleExportCsv = () => {
     if (!filteredLogs.length) return;
+    const escapeCsvCell = (val) => {
+      const str = String(val ?? '');
+      const safe = /^[\s]*[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
     const headers = ['ID', 'Date', 'Employee', 'Question', 'Status', 'Feedback', 'Prompt Tokens', 'Completion Tokens', 'Total Tokens', 'Est Cost USD', 'JIRA'];
     const csvRows = [
       headers.join(','),
       ...filteredLogs.map(r => [
-        r.id,
-        `"${new Date(r.createdAt).toISOString()}"`,
-        `"${r.name.replace(/"/g, '""')}"`,
-        `"${r.cleanQuestion.replace(/"/g, '""')}"`,
-        `"${r.status}"`,
-        `"${r.feedback}"`,
+        escapeCsvCell(r.id),
+        escapeCsvCell(new Date(r.createdAt).toISOString()),
+        escapeCsvCell(r.name),
+        escapeCsvCell(r.cleanQuestion),
+        escapeCsvCell(r.status),
+        escapeCsvCell(r.feedback),
         r.promptTokens,
         r.completionTokens,
         r.totalTokens,
         r.estimatedCostUsd,
-        `"${r.jiraNumber || ''}"`
+        escapeCsvCell(r.jiraNumber || '')
       ].join(','))
     ];
     const blob = new Blob([csvRows.join('\n')], { type: 'text/csv;charset=utf-8;' });

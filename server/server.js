@@ -77,24 +77,67 @@ function verifySessionToken(req) {
   }
 }
 
-async function requireAdmin(req, res) {
+const AUTH_RATE_WINDOW_MS = 15 * 60 * 1000;
+const AUTH_RATE_MAX_ATTEMPTS = 10;
+const authAttemptTracker = new Map();
+
+function checkAuthRateLimit(key) {
+  const now = Date.now();
+  const entry = authAttemptTracker.get(key);
+  if (!entry || now > entry.resetAt) {
+    authAttemptTracker.set(key, { count: 1, resetAt: now + AUTH_RATE_WINDOW_MS });
+    return { allowed: true };
+  }
+  entry.count += 1;
+  if (entry.count > AUTH_RATE_MAX_ATTEMPTS) {
+    return { allowed: false, retryAfterSec: Math.ceil((entry.resetAt - now) / 1000) };
+  }
+  return { allowed: true };
+}
+
+function getCookieValue(req, name) {
+  const raw = String(req.headers?.cookie || '');
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    if (part.slice(0, idx).trim() === name) {
+      return decodeURIComponent(part.slice(idx + 1).trim());
+    }
+  }
+  return '';
+}
+
+async function requireActiveSession(req, res) {
   const session = verifySessionToken(req);
   if (!session) {
     res.status(401).json({ success: false, error: 'Authentication required. Please sign in.' });
     return null;
   }
   try {
-    const [rows] = await pool.query('SELECT id, email, full_name, department, role FROM user_information WHERE email = ? LIMIT 1', [session.email]);
+    const [rows] = await pool.execute(
+      'SELECT id, email, full_name, department, role, is_active, password_hash, must_reset_password FROM user_information WHERE LOWER(email) = ? LIMIT 1',
+      [String(session.email || '').toLowerCase()]
+    );
     const dbUser = rows[0];
-    if (!dbUser || dbUser.role !== 'admin') {
-      res.status(403).json({ success: false, error: 'Forbidden: Administrator privileges required.' });
+    if (!dbUser || dbUser.is_active === 0) {
+      res.status(401).json({ success: false, error: 'Account is disabled or no longer exists.' });
       return null;
     }
     return dbUser;
   } catch (err) {
-    res.status(500).json({ success: false, error: 'Failed to verify administrator session.' });
+    res.status(500).json({ success: false, error: 'Failed to verify user session.' });
     return null;
   }
+}
+
+async function requireAdmin(req, res) {
+  const dbUser = await requireActiveSession(req, res);
+  if (!dbUser) return null;
+  if (normalizeRole(dbUser.role) !== 'admin') {
+    res.status(403).json({ success: false, error: 'Forbidden: Administrator privileges required.' });
+    return null;
+  }
+  return dbUser;
 }
 
 /**
@@ -302,24 +345,19 @@ async function initDatabase() {
       `);
       console.log('[DB] Table `quota_settings` verified and ready.');
 
-      // Automatically upgrade cbala@techygeekhub.com to admin role
-      await connection.query(`
-        UPDATE user_information SET role = 'admin' WHERE email = 'cbala@techygeekhub.com' OR email LIKE 'cherukuri%';
-      `);
-      console.log('[DB] Verified admin role for Cherukuri Bala Rama Krishna.');
-
-      // Auto-seed default accounts if table is empty
+      // Optional initial admin provisioning via environment variables only (never hardcoded)
       const [countRows] = await connection.query('SELECT COUNT(*) as total FROM user_information');
-      if (countRows[0].total === 0) {
-        const defaultHash = '$2b$10$P0SrIvmdY5wHRDHraHM4iOHIfFV94iuXLBp/YhLulxdm/LiAXnH2m'; // 'Password123!'
-        await connection.query(`
-          INSERT INTO user_information (email, full_name, department, password_hash, role)
-          VALUES 
-            ('admin@techygeekhub.com', 'HR Administrator', 'Human Resources (HR)', ?, 'admin'),
-            ('cbala@techygeekhub.com', 'Cherukuri Bala Rama Krishna', 'Engineering & IT', ?, 'admin'),
-            ('demo@techygeekhub.com', 'TechyGeekHub Demo', 'Engineering & IT', ?, 'employee')
-        `, [defaultHash, defaultHash, defaultHash]);
-        console.log('[DB] Pre-seeded default accounts: admin, cbala, and demo.');
+      const initialAdminEmail = String(process.env.INITIAL_ADMIN_EMAIL || '').trim().toLowerCase();
+      const initialAdminPassword = String(process.env.INITIAL_ADMIN_PASSWORD || '');
+      if (countRows[0].total === 0 && initialAdminEmail) {
+        const seedSecret = initialAdminPassword || crypto.randomBytes(32).toString('hex');
+        const seedHash = await bcrypt.hash(seedSecret, 10);
+        const mustReset = initialAdminPassword ? 1 : 0;
+        await connection.execute(
+          'INSERT INTO user_information (email, full_name, department, password_hash, role, must_reset_password) VALUES (?, ?, ?, ?, ?, ?)',
+          [initialAdminEmail, 'HR Administrator', 'Human Resources (HR)', seedHash, 'admin', mustReset]
+        );
+        console.log(`[DB] Provisioned initial admin account from INITIAL_ADMIN_EMAIL: ${initialAdminEmail}`);
       }
 
       connection.release();
@@ -400,12 +438,20 @@ const authHandler = async (req, res) => {
     }
 
   // -------------------------------------------------------------
-  // 1. EMAIL OTP REMOVED -> REPLACED BY MICROSOFT OUTLOOK SSO
+  // 1. EMAIL OTP & PASSWORD LOGIN RETIRED -> MICROSOFT ENTRA ID SSO ONLY
   // -------------------------------------------------------------
-  if (action === 'send-otp' || action === 'verify-otp') {
+  if (
+    action === 'send-otp' ||
+    action === 'verify-otp' ||
+    action === 'signup' ||
+    action === 'login' ||
+    action === 'forgot-password' ||
+    action === 'reset-password' ||
+    action === 'change-password'
+  ) {
     return res.status(410).json({
       success: false,
-      error: 'Email OTP login has been replaced by Microsoft Outlook SSO. Please use "Sign in with Microsoft".',
+      error: 'Email/password and OTP login have been retired. Please use "Sign in with Microsoft".',
     });
   }
 
@@ -413,33 +459,20 @@ const authHandler = async (req, res) => {
   // 2B. VERIFY ACTIVE SESSION TOKEN
   // -------------------------------------------------------------
   if (action === 'verify-session') {
-    const session = verifySessionToken(req);
-    if (!session) {
-      return res.status(401).json({ success: false, error: 'Session expired or invalid.' });
-    }
-    try {
-      const [rows] = await pool.query(
-        'SELECT id, email, full_name, department, role, last_login FROM user_information WHERE email = ? LIMIT 1',
-        [session.email]
-      );
-      if (rows.length === 0) {
-        return res.status(401).json({ success: false, error: 'Account no longer exists.' });
-      }
-      const dbUser = rows[0];
-      return res.json({
-        success: true,
-        user: {
-          id: String(dbUser.id),
-          email: dbUser.email,
-          full_name: dbUser.full_name,
-          department: dbUser.department,
-          role: dbUser.role || 'technical',
-          last_login: dbUser.last_login,
-        },
-      });
-    } catch (err) {
-      return res.status(500).json({ success: false, error: err.message });
-    }
+    const dbUser = await requireActiveSession(req, res);
+    if (!dbUser) return;
+    return res.json({
+      success: true,
+      user: {
+        id: String(dbUser.id),
+        email: dbUser.email,
+        full_name: dbUser.full_name,
+        department: dbUser.department,
+        role: normalizeRole(dbUser.role),
+        last_login: dbUser.last_login,
+        must_reset_password: Boolean(dbUser.must_reset_password),
+      },
+    });
   }
 
   // Enforce Admin RBAC for all Admin Portal user-management actions
@@ -838,8 +871,15 @@ const authHandler = async (req, res) => {
     }
   }
 
-  // SIGNUP
+  // SIGNUP (Disabled by default; require Microsoft SSO or Admin provisioning)
   if (action === 'signup') {
+    if (process.env.ALLOW_SELF_SIGNUP !== 'true') {
+      return res.status(403).json({
+        success: false,
+        error: 'Self-registration is disabled. Please sign in with Microsoft or contact an Administrator to provision your account.',
+      });
+    }
+
     const fullName = (body.fullName || body.full_name || query.fullName || query.full_name || '').trim();
     const department = (body.department || query.department || 'Human Resources (HR)').trim();
 
@@ -847,22 +887,21 @@ const authHandler = async (req, res) => {
       return res.status(400).json({ success: false, error: 'Please complete all required fields.' });
     }
 
-    if (password.length < 6) {
-      return res.status(400).json({ success: false, error: 'Password must be at least 6 characters long.' });
+    if (password.length < 8) {
+      return res.status(400).json({ success: false, error: 'Password must be at least 8 characters long.' });
     }
 
     try {
-      const [existing] = await pool.query('SELECT id FROM user_information WHERE email = ? LIMIT 1', [email]);
+      const [existing] = await pool.execute('SELECT id FROM user_information WHERE LOWER(email) = ? LIMIT 1', [email]);
       if (existing.length > 0) {
         return res.status(409).json({ success: false, error: 'An account with this email already exists. Please sign in instead.' });
       }
 
-      // Hash password using Bcrypt (cost 10)
       const passwordHash = await bcrypt.hash(password, 10);
 
-      const [result] = await pool.query(
-        'INSERT INTO user_information (email, full_name, department, password_hash, created_at, updated_at, last_login) VALUES (?, ?, ?, ?, NOW(), NOW(), NOW())',
-        [email, fullName, department, passwordHash]
+      const [result] = await pool.execute(
+        'INSERT INTO user_information (email, full_name, department, password_hash, role, created_at, updated_at, last_login) VALUES (?, ?, ?, ?, ?, NOW(), NOW(), NOW())',
+        [email, fullName, department, passwordHash, 'technical']
       );
 
       const user = {
@@ -870,11 +909,12 @@ const authHandler = async (req, res) => {
         email,
         full_name: fullName,
         department,
+        role: 'technical',
         created_at: new Date().toISOString(),
         last_login: new Date().toISOString(),
       };
 
-      const token = `vps_token_${result.insertId}_${Date.now()}`;
+      const token = signSessionToken(user);
 
       return res.json({
         success: true,
@@ -884,7 +924,7 @@ const authHandler = async (req, res) => {
       });
     } catch (err) {
       console.error('[Auth Error Signup]', err);
-      return res.status(500).json({ success: false, error: 'Failed to create user account: ' + err.message });
+      return res.status(500).json({ success: false, error: 'Failed to create user account.' });
     }
   }
 
@@ -894,20 +934,31 @@ const authHandler = async (req, res) => {
       return res.status(400).json({ success: false, error: 'Please enter both your work email and password.' });
     }
 
+    const rateCheck = checkAuthRateLimit(`login:${req.ip}:${email}`);
+    if (!rateCheck.allowed) {
+      return res.status(429).json({ success: false, error: `Too many login attempts. Try again in ${rateCheck.retryAfterSec}s.` });
+    }
+
     try {
-      const [rows] = await pool.query('SELECT id, email, full_name, department, role, password_hash, must_reset_password FROM user_information WHERE email = ? LIMIT 1', [email]);
+      const [rows] = await pool.execute(
+        'SELECT id, email, full_name, department, role, is_active, password_hash, must_reset_password FROM user_information WHERE LOWER(email) = ? LIMIT 1',
+        [email]
+      );
       if (rows.length === 0) {
-        return res.status(401).json({ success: false, error: 'Invalid email or password. Please verify your credentials or sign up.' });
+        return res.status(401).json({ success: false, error: 'Invalid email or password.' });
       }
 
       const user = rows[0];
-      const match = await bcrypt.compare(password, user.password_hash);
-      if (!match) {
-        return res.status(401).json({ success: false, error: 'Invalid email or password. Please verify your credentials.' });
+      if (user.is_active === 0) {
+        return res.status(403).json({ success: false, error: 'Account is disabled. Please contact an Administrator.' });
       }
 
-      // Update last_login
-      await pool.query('UPDATE user_information SET last_login = NOW() WHERE id = ?', [user.id]);
+      const match = await bcrypt.compare(password, user.password_hash);
+      if (!match) {
+        return res.status(401).json({ success: false, error: 'Invalid email or password.' });
+      }
+
+      await pool.execute('UPDATE user_information SET last_login = NOW() WHERE id = ?', [user.id]);
 
       const token = signSessionToken(user);
 
@@ -919,7 +970,7 @@ const authHandler = async (req, res) => {
           email: user.email,
           full_name: user.full_name,
           department: user.department,
-          role: user.role || 'technical',
+          role: normalizeRole(user.role),
           last_login: new Date().toISOString(),
           must_reset_password: Boolean(user.must_reset_password),
         },
@@ -927,7 +978,7 @@ const authHandler = async (req, res) => {
       });
     } catch (err) {
       console.error('[Auth Error Login]', err);
-      return res.status(500).json({ success: false, error: 'Authentication failed: ' + err.message });
+      return res.status(500).json({ success: false, error: 'Authentication failed.' });
     }
   }
 
@@ -937,23 +988,25 @@ const authHandler = async (req, res) => {
       return res.status(400).json({ success: false, error: 'Work email is required.' });
     }
 
+    const rateCheck = checkAuthRateLimit(`reset:${req.ip}:${email}`);
+    if (!rateCheck.allowed) {
+      return res.status(429).json({ success: false, error: `Too many reset requests. Try again in ${rateCheck.retryAfterSec}s.` });
+    }
+
     try {
-      const [rows] = await pool.query('SELECT id, full_name FROM user_information WHERE email = ? LIMIT 1', [email]);
-      if (rows.length === 0) {
-        // Return generic message so email enumeration is mitigated, but in dev provide clear status
-        return res.status(404).json({ success: false, error: 'No account found with this corporate email. Please check the spelling or sign up.' });
+      const [rows] = await pool.execute('SELECT id, full_name, is_active FROM user_information WHERE LOWER(email) = ? LIMIT 1', [email]);
+      if (rows.length === 0 || rows[0].is_active === 0) {
+        return res.status(404).json({ success: false, error: 'No active account found with this corporate email.' });
       }
 
-      const tempPassword = 'TGH-' + Math.floor(100000 + Math.random() * 900000);
+      const tempPassword = 'TGH-' + crypto.randomBytes(12).toString('base64url');
       const passwordHash = await bcrypt.hash(tempPassword, 10);
 
-      // Save temporary password with must_reset_password = 1
-      await pool.query(
-        'UPDATE user_information SET password_hash = ?, must_reset_password = 1, updated_at = NOW() WHERE email = ?',
+      await pool.execute(
+        'UPDATE user_information SET password_hash = ?, must_reset_password = 1, updated_at = NOW() WHERE LOWER(email) = ?',
         [passwordHash, email]
       );
 
-      // Send temporary password to employee's email
       try {
         await sendTemporaryPasswordEmail(email, tempPassword);
         console.log(`[Auth] Sent temporary password email to ${email}`);
@@ -971,39 +1024,48 @@ const authHandler = async (req, res) => {
       });
     } catch (err) {
       console.error('[Auth Error Forgot Password]', err);
-      return res.status(500).json({ success: false, error: 'Failed to process temporary password: ' + err.message });
+      return res.status(500).json({ success: false, error: 'Failed to process temporary password.' });
     }
   }
 
-  // CHANGE / SET NEW PASSWORD
+  // CHANGE / SET NEW PASSWORD (Requires active authenticated session + current password)
   if (action === 'change-password') {
-    const newPassword = body.newPassword || body.password || query.newPassword || query.password;
-    if (!email || !newPassword) {
-      return res.status(400).json({ success: false, error: 'Email and new password are required.' });
+    const sessionUser = await requireActiveSession(req, res);
+    if (!sessionUser) return;
+
+    const currentPassword = body.currentPassword || body.oldPassword || '';
+    const newPassword = body.newPassword || body.password || '';
+    if (!currentPassword || !newPassword) {
+      return res.status(400).json({ success: false, error: 'Current password and new password are required.' });
     }
 
-    if (newPassword.length < 6) {
-      return res.status(400).json({ success: false, error: 'New password must be at least 6 characters long.' });
+    if (newPassword.length < 8) {
+      return res.status(400).json({ success: false, error: 'New password must be at least 8 characters long.' });
     }
 
     try {
+      const currentValid = await bcrypt.compare(String(currentPassword), sessionUser.password_hash);
+      if (!currentValid) {
+        return res.status(401).json({ success: false, error: 'Current password is incorrect.' });
+      }
+
       const passwordHash = await bcrypt.hash(newPassword, 10);
-      await pool.query(
-        'UPDATE user_information SET password_hash = ?, must_reset_password = 0, updated_at = NOW() WHERE email = ?',
-        [passwordHash, email]
+      await pool.execute(
+        'UPDATE user_information SET password_hash = ?, must_reset_password = 0, updated_at = NOW() WHERE id = ?',
+        [passwordHash, sessionUser.id]
       );
 
       return res.json({
         success: true,
         message: 'Your password has been successfully updated and saved in the database!',
         user: {
-          email,
+          email: sessionUser.email,
           must_reset_password: false,
         },
       });
     } catch (err) {
       console.error('[Auth Error Change Password]', err);
-      return res.status(500).json({ success: false, error: 'Failed to update password: ' + err.message });
+      return res.status(500).json({ success: false, error: 'Failed to update password.' });
     }
   }
 
@@ -1021,10 +1083,10 @@ app.all('/api/auth.php', authHandler);
 // -----------------------------------------------------------------------------
 // MICROSOFT ENTRA ID (OUTLOOK) SSO + MYSQL DIRECTORY VERIFICATION
 // -----------------------------------------------------------------------------
-function signOAuthState() {
+function signOAuthState(nonce) {
   const payload = Buffer.from(
     JSON.stringify({
-      nonce: crypto.randomBytes(16).toString('hex'),
+      nonce,
       exp: Date.now() + 10 * 60 * 1000,
     })
   ).toString('base64url');
@@ -1032,8 +1094,8 @@ function signOAuthState() {
   return `${payload}.${sig}`;
 }
 
-function verifyOAuthState(state) {
-  if (!state || !String(state).includes('.')) return false;
+function verifyOAuthState(state, cookieNonce) {
+  if (!state || !cookieNonce || !String(state).includes('.')) return false;
   const [payload, sig] = String(state).split('.');
   if (!payload || !sig) return false;
   const expected = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
@@ -1042,7 +1104,10 @@ function verifyOAuthState(state) {
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
   try {
     const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
-    return Boolean(parsed && parsed.exp && Date.now() <= parsed.exp);
+    if (!parsed || !parsed.exp || Date.now() > parsed.exp || !parsed.nonce) return false;
+    const nA = Buffer.from(String(parsed.nonce));
+    const nB = Buffer.from(String(cookieNonce));
+    return nA.length === nB.length && crypto.timingSafeEqual(nA, nB);
   } catch {
     return false;
   }
@@ -1073,7 +1138,15 @@ app.get('/api/auth/microsoft/login', (req, res) => {
   if (!tenantId || !clientId || !clientSecret) {
     return res.redirect('/?auth_error=' + encodeURIComponent('Microsoft SSO is not configured on the server (missing AZURE_TENANT_ID / AZURE_CLIENT_ID / AZURE_CLIENT_SECRET).'));
   }
-  const state = signOAuthState();
+  const nonce = crypto.randomBytes(16).toString('hex');
+  const state = signOAuthState(nonce);
+  res.cookie('oauth_state_nonce', nonce, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: IS_PRODUCTION,
+    maxAge: 10 * 60 * 1000,
+    path: '/api/auth/microsoft',
+  });
   const params = new URLSearchParams({
     client_id: clientId,
     response_type: 'code',
@@ -1088,10 +1161,12 @@ app.get('/api/auth/microsoft/login', (req, res) => {
 
 app.get('/api/auth/microsoft/callback', async (req, res) => {
   const { error, error_description: errorDesc, code, state } = req.query || {};
+  const cookieNonce = getCookieValue(req, 'oauth_state_nonce');
+  res.clearCookie('oauth_state_nonce', { path: '/api/auth/microsoft' });
   if (error) {
     return res.redirect('/?auth_error=' + encodeURIComponent(String(errorDesc || error)));
   }
-  if (!code || !verifyOAuthState(state)) {
+  if (!code || !verifyOAuthState(state, cookieNonce)) {
     return res.redirect('/?auth_error=' + encodeURIComponent('Invalid or expired Microsoft login session. Please try again.'));
   }
   if (!pool) {
@@ -1210,20 +1285,22 @@ const quotaHandler = async (req, res) => {
     const userParam = (req.query.user || req.body?.user || '').trim().replace(/^["']|["']$/g, '');
     const emailParam = (req.query.email || req.body?.email || '').trim().replace(/^["']|["']$/g, '');
 
-    // Return general config/token limits ONLY when no specific user is passed
+    // Return general config/token limits ONLY when authenticated
     if (!userParam && !emailParam && (action === 'get-config' || action === 'config' || action === 'tokens' || action === 'get-tokens' || action === 'limits')) {
+      const sessionUser = await requireActiveSession(req, res);
+      if (!sessionUser) return;
+      const isAdminUser = normalizeRole(sessionUser.role) === 'admin';
       return res.json({
         success: true,
         dailyTokenLimit: tknLimit,
         dailyMessageLimit: msgLimit,
         alertIntervalHours: settings.alert_interval_hours || 6,
-        teamsWebhookUrl: settings.teams_webhook_url,
+        ...(isAdminUser ? { teamsWebhookUrl: settings.teams_webhook_url } : {}),
         config: {
           dailyMessageLimit: msgLimit,
           dailyTokenLimit: tknLimit,
           alertIntervalHours: settings.alert_interval_hours || 6,
-          teamsWebhookUrl: settings.teams_webhook_url,
-          resets,
+          ...(isAdminUser ? { teamsWebhookUrl: settings.teams_webhook_url, resets } : { resets: {} }),
           globalResetAt: settings.global_reset_at,
         },
       });
@@ -1272,10 +1349,23 @@ const quotaHandler = async (req, res) => {
       return res.json({ success: true, message: 'All quotas reset to 0 in database' });
     }
 
-    // User Telemetry & Pre-flight Gate Check (Supports action=check, tokens, get-tokens, usage, or any query with user/email)
+    // User Telemetry & Pre-flight Gate Check (Requires active session OR valid service-to-service Basic Auth)
     if (action === 'check' || action === 'tokens' || action === 'get-tokens' || action === 'usage' || userParam || emailParam) {
+      const expectedBasic = getN8nWebhookBasicAuthHeader();
+      const incomingAuth = String(req.headers?.authorization || '');
+      const hasValidServiceAuth = Boolean(
+        expectedBasic &&
+        incomingAuth.length === expectedBasic.length &&
+        crypto.timingSafeEqual(Buffer.from(incomingAuth), Buffer.from(expectedBasic))
+      );
+
+      if (!hasValidServiceAuth) {
+        const sessionUser = await requireActiveSession(req, res);
+        if (!sessionUser) return;
+      }
+
       if (!userParam && !emailParam) {
-        return res.status(400).json({ allowed: true, error: 'User identifier required (pass ?user=name or ?email=email)' });
+        return res.status(400).json({ allowed: false, error: 'User identifier required (pass ?user=name or ?email=email)' });
       }
 
       // Fetch live audit logs from n8n webhook (with Basic Auth header when configured)
@@ -1453,7 +1543,7 @@ const ALLOWED_PROXY_WEBHOOK_PATHS = new Set([
   '/webhook/tgh-software-solutions-quota-alert',
 ]);
 
-function isAllowedProxyTarget(rawUrl, session) {
+function isAllowedProxyTarget(rawUrl, dbUser) {
   let parsed;
   try {
     parsed = new URL(String(rawUrl));
@@ -1482,7 +1572,7 @@ function isAllowedProxyTarget(rawUrl, session) {
   }
 
   // Allow n8n REST API test connection only for authenticated admins
-  if (pathname === '/api/v1/workflows' && String(session?.role || '').toLowerCase() === 'admin') {
+  if (pathname === '/api/v1/workflows' && normalizeRole(dbUser?.role) === 'admin') {
     return { allowed: true };
   }
 
@@ -1491,19 +1581,17 @@ function isAllowedProxyTarget(rawUrl, session) {
 
 app.use('/api/proxy', async (req, res) => {
   try {
-    const session = verifySessionToken(req);
-    if (!session) {
-      return res.status(401).json({ error: 'Authentication required' });
-    }
+    const dbUser = await requireActiveSession(req, res);
+    if (!dbUser) return;
 
     const targetUrl = req.query.url;
     if (!targetUrl) {
       return res.status(400).json({ error: 'Missing target url parameter' });
     }
 
-    const check = isAllowedProxyTarget(targetUrl, session);
+    const check = isAllowedProxyTarget(targetUrl, dbUser);
     if (!check.allowed) {
-      console.warn(`[Proxy Blocked] user=${session.email} reason="${check.reason}" url="${targetUrl}"`);
+      console.warn(`[Proxy Blocked] user=${dbUser.email} reason="${check.reason}" url="${targetUrl}"`);
       return res.status(403).json({ error: `Forbidden: ${check.reason}` });
     }
 
@@ -1534,6 +1622,32 @@ app.use('/api/proxy', async (req, res) => {
 
     const upstreamRes = await fetch(targetUrl, fetchOptions);
 
+    // Enforce server-side per-user scoping on HR analytics logs for non-admin/non-HR users
+    let parsedTargetPath = '';
+    try {
+      parsedTargetPath = new URL(String(targetUrl)).pathname.replace(/\/+$/, '');
+    } catch {}
+    const userRole = normalizeRole(dbUser.role);
+    if (
+      upstreamRes.ok &&
+      parsedTargetPath === '/webhook/hr-agent-analytics-live' &&
+      userRole !== 'admin' &&
+      userRole !== 'hr'
+    ) {
+      const rawJson = await upstreamRes.json();
+      const userEmail = String(dbUser.email || '').trim().toLowerCase();
+      const userFullName = String(dbUser.full_name || '').trim().toLowerCase();
+      const filterRow = (row) => {
+        if (!row || typeof row !== 'object') return false;
+        const rEmail = String(row.user_email || row.EMAIL || row.email || '').trim().toLowerCase();
+        if (rEmail) return rEmail === userEmail;
+        const rName = String(row.NAME || row.name || row.user_name || row.EmployeeName || '').trim().toLowerCase();
+        return Boolean(userFullName && rName && rName === userFullName);
+      };
+      const scoped = Array.isArray(rawJson) ? rawJson.filter(filterRow) : rawJson;
+      return res.status(upstreamRes.status).json(scoped);
+    }
+
     res.status(upstreamRes.status);
     const contentType = upstreamRes.headers.get('content-type');
     if (contentType) res.setHeader('Content-Type', contentType);
@@ -1544,6 +1658,14 @@ app.use('/api/proxy', async (req, res) => {
     console.error('[Proxy Error]', error.message);
     res.status(502).json({ error: error.message });
   }
+});
+
+// Block direct static serving of any legacy .php files copied into dist/api/
+app.use('/api', (req, res, next) => {
+  if (req.path.toLowerCase().endsWith('.php')) {
+    return res.status(404).json({ error: 'Not found' });
+  }
+  next();
 });
 
 // -----------------------------------------------------------------------------

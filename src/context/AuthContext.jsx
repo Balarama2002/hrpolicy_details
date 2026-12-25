@@ -304,6 +304,7 @@ export function AuthProvider({ children }) {
     user,
     session,
     isAuthenticated: Boolean(user),
+    mustResetPassword: Boolean(user?.must_reset_password),
     isAdmin: user?.role === 'admin',
     isHR: user?.role === 'hr',
     canViewOrgAnalytics: user?.role === 'admin' || user?.role === 'hr',

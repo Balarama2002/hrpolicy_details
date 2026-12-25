@@ -159,10 +159,9 @@ export default function QueryDetailModal({ log, onClose }) {
               </button>
             </div>
 
-            <div 
-              className="prose prose-xs max-w-none text-slate-800 dark:text-slate-200 bg-white dark:bg-slate-900/90 p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 font-sans text-xs leading-relaxed space-y-2 shadow-inner dark:shadow-none"
-              dangerouslySetInnerHTML={{ __html: log.rawResponse || log.cleanResponse }}
-            />
+            <div className="prose prose-xs max-w-none text-slate-800 dark:text-slate-200 bg-white dark:bg-slate-900/90 p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 font-sans text-xs leading-relaxed whitespace-pre-wrap shadow-inner dark:shadow-none">
+              {log.cleanResponse}
+            </div>
           </div>
 
           {/* 4. Adaptive Card Feedback State */}
