@@ -109,9 +109,14 @@ async function dispatchN8nEmailServiceWebhook(actionName, payload = {}) {
     ...payload,
   };
   try {
+    const headers = { 'Content-Type': 'application/json' };
+    const basicAuth = getN8nWebhookBasicAuthHeader();
+    if (basicAuth) {
+      headers.Authorization = basicAuth;
+    }
     const response = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(body),
     });
     console.log(`[n8n Webhook] email-service (${actionName}) dispatched: HTTP ${response.status}`);
