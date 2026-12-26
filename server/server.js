@@ -1245,6 +1245,16 @@ app.get('/api/auth/microsoft/callback', async (req, res) => {
   }
 });
 
+function hasValidServiceBasicAuth(req) {
+  const expectedBasic = getN8nWebhookBasicAuthHeader();
+  const incomingAuth = String(req.headers?.authorization || '');
+  return Boolean(
+    expectedBasic &&
+    incomingAuth.length === expectedBasic.length &&
+    crypto.timingSafeEqual(Buffer.from(incomingAuth), Buffer.from(expectedBasic))
+  );
+}
+
 // -----------------------------------------------------------------------------
 // QUOTA CONTROLLER (Pre-Flight Gate for n8n & Admin Portal)
 // -----------------------------------------------------------------------------
@@ -1285,11 +1295,14 @@ const quotaHandler = async (req, res) => {
     const userParam = (req.query.user || req.body?.user || '').trim().replace(/^["']|["']$/g, '');
     const emailParam = (req.query.email || req.body?.email || '').trim().replace(/^["']|["']$/g, '');
 
-    // Return general config/token limits ONLY when authenticated
+    // Return general config/token limits ONLY when authenticated (user session or n8n service Basic Auth)
     if (!userParam && !emailParam && (action === 'get-config' || action === 'config' || action === 'tokens' || action === 'get-tokens' || action === 'limits')) {
-      const sessionUser = await requireActiveSession(req, res);
-      if (!sessionUser) return;
-      const isAdminUser = normalizeRole(sessionUser.role) === 'admin';
+      let isAdminUser = false;
+      if (!hasValidServiceBasicAuth(req)) {
+        const sessionUser = await requireActiveSession(req, res);
+        if (!sessionUser) return;
+        isAdminUser = normalizeRole(sessionUser.role) === 'admin';
+      }
       return res.json({
         success: true,
         dailyTokenLimit: tknLimit,
@@ -1351,15 +1364,7 @@ const quotaHandler = async (req, res) => {
 
     // User Telemetry & Pre-flight Gate Check (Requires active session OR valid service-to-service Basic Auth)
     if (action === 'check' || action === 'tokens' || action === 'get-tokens' || action === 'usage' || userParam || emailParam) {
-      const expectedBasic = getN8nWebhookBasicAuthHeader();
-      const incomingAuth = String(req.headers?.authorization || '');
-      const hasValidServiceAuth = Boolean(
-        expectedBasic &&
-        incomingAuth.length === expectedBasic.length &&
-        crypto.timingSafeEqual(Buffer.from(incomingAuth), Buffer.from(expectedBasic))
-      );
-
-      if (!hasValidServiceAuth) {
+      if (!hasValidServiceBasicAuth(req)) {
         const sessionUser = await requireActiveSession(req, res);
         if (!sessionUser) return;
       }
