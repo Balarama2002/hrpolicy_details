@@ -195,6 +195,18 @@ export function normalizeRow(row) {
   const employeeName = row.NAME || row.name || row.EmployeeName || row.user_name || 'Anonymous Employee';
   const employeeEmail = row.EMAIL || row.email || row.user_email || null;
 
+  const rawCacheHit = row.CACHE_HIT ?? row.cache_hit ?? row.cacheHit;
+  const cacheHit =
+    rawCacheHit === true ||
+    String(rawCacheHit || '').trim().toLowerCase() === 'true';
+
+  const rawSimilarity = row.SIMILARITY_SCORE ?? row.similarity_score ?? row.similarityScore;
+  const parsedSimilarity =
+    rawSimilarity !== null && rawSimilarity !== undefined && String(rawSimilarity).trim() !== ''
+      ? Number(rawSimilarity)
+      : null;
+  const similarityScore = Number.isFinite(parsedSimilarity) ? parsedSimilarity : null;
+
   return {
     id: row.id,
     name: employeeName,
@@ -219,6 +231,8 @@ export function normalizeRow(row) {
     messageId: row.MESSAGE_ID || null,
     feedback: feedback,
     status: isSufficient ? 'Sufficient Data' : 'Insufficient Data',
+    cacheHit: cacheHit,
+    similarityScore: similarityScore,
     createdAt: row.createdAt || new Date().toISOString(),
     updatedAt: row.updatedAt || row.createdAt || new Date().toISOString(),
     ...tokenStats,
