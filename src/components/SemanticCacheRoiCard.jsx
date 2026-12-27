@@ -1,20 +1,5 @@
 import React, { useMemo } from 'react';
-import { Zap, DollarSign, ShieldCheck, ThumbsUp, Sparkles } from 'lucide-react';
-
-function calcHelpfulPct(items) {
-  let helpful = 0;
-  let notHelpful = 0;
-  for (const item of items) {
-    if (item.feedback === 'helpful') helpful += 1;
-    else if (item.feedback === 'not_helpful') notHelpful += 1;
-  }
-  const rated = helpful + notHelpful;
-  return {
-    rated,
-    helpful,
-    pct: rated > 0 ? Math.round((helpful / rated) * 100) : null,
-  };
-}
+import { Zap, DollarSign, ShieldCheck, Sparkles } from 'lucide-react';
 
 export default function SemanticCacheRoiCard({ logs = [] }) {
   const metrics = useMemo(() => {
@@ -46,9 +31,6 @@ export default function SemanticCacheRoiCard({ logs = [] }) {
         ? (scored.reduce((sum, l) => sum + l.similarityScore, 0) / scored.length).toFixed(3)
         : null;
 
-    const cachedQuality = calcHelpfulPct(cached);
-    const liveQuality = calcHelpfulPct(live);
-
     return {
       total,
       invocationsAvoided,
@@ -56,8 +38,6 @@ export default function SemanticCacheRoiCard({ logs = [] }) {
       tokensSaved,
       costSavedUsd,
       avgSimilarity,
-      cachedQuality,
-      liveQuality,
     };
   }, [logs]);
 
@@ -73,16 +53,16 @@ export default function SemanticCacheRoiCard({ logs = [] }) {
               Semantic Cache ROI &amp; Accuracy Proof
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Verified LLM invocations avoided, spend reduced, and response quality parity (Admin &amp; HR only)
+              Verified LLM invocations avoided, spend reduced, and similarity precision (Admin &amp; HR only)
             </p>
           </div>
         </div>
         <span className="self-start sm:self-auto inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25">
-          Similarity Gate ≥ 0.92 • Personal Queries Bypassed
+          Similarity Gate ≥ 0.90 • Personal Queries Bypassed
         </span>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         {/* 1. Invocations Avoided */}
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4">
           <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">
@@ -121,23 +101,7 @@ export default function SemanticCacheRoiCard({ logs = [] }) {
             {metrics.avgSimilarity !== null ? metrics.avgSimilarity : '—'}
           </div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-            Minimum threshold enforced: 0.920
-          </div>
-        </div>
-
-        {/* 4. Accuracy / Quality Parity */}
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">
-            <span>Helpful Rate (Cached vs Live)</span>
-            <ThumbsUp className="w-4 h-4 text-indigo-500" />
-          </div>
-          <div className="text-2xl font-extrabold text-slate-900 dark:text-white">
-            {metrics.cachedQuality.pct !== null ? `${metrics.cachedQuality.pct}%` : '—'}
-            <span className="text-sm font-semibold text-slate-400 mx-1.5">vs</span>
-            {metrics.liveQuality.pct !== null ? `${metrics.liveQuality.pct}%` : '—'}
-          </div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-            Rated: {metrics.cachedQuality.rated} cached • {metrics.liveQuality.rated} live LLM
+            Minimum threshold enforced: 0.900
           </div>
         </div>
       </div>
