@@ -118,11 +118,26 @@ export function revalidateBulkRows(rows, existingUsers = []) {
       if (emailErr) {
         status = 'invalid';
         reason = emailErr;
-      } else if (rawRole && rawRole !== 'technical' && rawRole !== 'hr' && rawRole !== 'admin') {
+      const normalizedInputRole =
+        rawRole === 'sales & marketing' || rawRole === 'sales and marketing' ? 'sales_marketing' : rawRole;
+      if (
+        normalizedInputRole &&
+        normalizedInputRole !== 'technical' &&
+        normalizedInputRole !== 'hr' &&
+        normalizedInputRole !== 'admin' &&
+        normalizedInputRole !== 'sales_marketing'
+      ) {
         status = 'invalid';
-        reason = `Invalid role "${rawRole}". Expected "technical", "hr", or "admin".`;
+        reason = `Invalid role "${rawRole}". Expected "technical", "sales_marketing", "hr", or "admin".`;
       } else {
-        normalizedRole = rawRole === 'admin' ? 'admin' : rawRole === 'hr' ? 'hr' : 'technical';
+        normalizedRole =
+          normalizedInputRole === 'admin'
+            ? 'admin'
+            : normalizedInputRole === 'hr'
+            ? 'hr'
+            : normalizedInputRole === 'sales_marketing'
+            ? 'sales_marketing'
+            : 'technical';
         if (existingEmailSet.has(email)) {
           status = 'duplicate';
           reason = 'Already exists in directory.';

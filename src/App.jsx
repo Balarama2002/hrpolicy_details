@@ -17,6 +17,7 @@ import {
   getStoredConfig, 
   saveConfig, 
   fetchAuditLogs, 
+  fetchEmployeeDirectory,
   testN8nConnection,
   parseFeedback,
 } from './services/n8nApi';
@@ -96,12 +97,22 @@ export default function App() {
         }).catch(() => {});
       }
 
-      if (isAdmin && typeof listUsers === 'function') {
+      if (isAdmin) {
+        const combined = [];
+        if (typeof listUsers === 'function') {
+          try {
+            const res = await listUsers();
+            const userList = Array.isArray(res) ? res : (res?.users || []);
+            combined.push(...userList);
+          } catch {}
+        }
         try {
-          const res = await listUsers();
-          const userList = Array.isArray(res) ? res : (res?.users || []);
-          setDirectoryUsers(userList);
+          const greytHrList = await fetchEmployeeDirectory();
+          if (Array.isArray(greytHrList)) {
+            combined.push(...greytHrList);
+          }
         } catch {}
+        setDirectoryUsers(combined);
       }
 
       if (isAdmin && config.apiKey && config.baseUrl) {
@@ -268,17 +279,26 @@ export default function App() {
     };
   }, [logs, referenceDate]);
 
-  // Compute Employee Token Stats & Top Token Consumer across all provisioned employees
+  // Compute Employee Token Stats & Top Token Consumer across all provisioned & GreytHR employees
   const employeeStats = useMemo(() => {
     const directoryMap = new Map();
     const emailToKey = new Map();
+    const tokenizeName = (name) =>
+      String(name || '')
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .split(/\s+/)
+        .filter((w) => w.length >= 2);
 
-    // 1. Seed with all provisioned employees from authenticated Admin directory
+    // 1. Seed with all employees from GreytHR + Admin user directory (deduplicated by email or unique token match)
     directoryUsers.forEach((emp) => {
-      const cleanName = String(emp.full_name || emp.name || emp.EmployeeName || emp.email || '').trim();
+      const cleanName = String(
+        emp.EmployeeName || emp.employee_name || emp.full_name || emp.name || emp.Emplaoyee_email || emp.email || ''
+      ).trim();
       if (!cleanName) return;
-      const key = cleanName.toLowerCase();
-      const empEmail = String(emp.email || '').trim().toLowerCase();
+      const empEmail = String(emp.Emplaoyee_email || emp.employee_email || emp.email || '').trim().toLowerCase();
+      let key = (empEmail && emailToKey.get(empEmail)) || cleanName.toLowerCase();
+
       if (!directoryMap.has(key)) {
         directoryMap.set(key, {
           name: cleanName,
@@ -290,11 +310,39 @@ export default function App() {
           totalTokens: 0,
           cost: 0,
         });
+      } else if (cleanName.length > directoryMap.get(key).name.length) {
+        directoryMap.get(key).name = cleanName;
       }
       if (empEmail) {
         emailToKey.set(empEmail, key);
       }
     });
+
+    const resolveDirectoryKey = (rawName, rawEmail) => {
+      if (rawEmail && emailToKey.has(rawEmail)) return emailToKey.get(rawEmail);
+      const exactKey = rawName.toLowerCase();
+      if (directoryMap.has(exactKey)) return exactKey;
+      const logTokens = tokenizeName(rawName);
+      if (logTokens.length === 0) return exactKey;
+
+      const matches = [];
+      for (const [dirKey, rec] of directoryMap.entries()) {
+        const dirTokens = tokenizeName(rec.name);
+        if (dirTokens.length === 0) continue;
+        const [shorter, longer] = dirTokens.length <= logTokens.length ? [dirTokens, logTokens] : [logTokens, dirTokens];
+        if (shorter.every((t) => longer.includes(t))) {
+          matches.push(dirKey);
+        }
+      }
+      if (matches.length === 1) {
+        const matchedKey = matches[0];
+        if (rawName.length > directoryMap.get(matchedKey).name.length) {
+          directoryMap.get(matchedKey).name = rawName;
+        }
+        return matchedKey;
+      }
+      return exactKey;
+    };
 
     let totalOrgTokens = 0;
 
@@ -302,7 +350,7 @@ export default function App() {
     filteredLogs.forEach((item) => {
       const rawName = (item.name || 'Anonymous Employee').trim();
       const rawEmail = String(item.user_email || item.EMAIL || item.email || '').trim().toLowerCase();
-      const key = (rawEmail && emailToKey.get(rawEmail)) || rawName.toLowerCase();
+      const key = resolveDirectoryKey(rawName, rawEmail);
       let empRecord = directoryMap.get(key);
       if (!empRecord) {
         empRecord = {

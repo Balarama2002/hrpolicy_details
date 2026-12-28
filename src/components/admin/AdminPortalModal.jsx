@@ -312,7 +312,14 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
     setEditUserForm({
       full_name: targetUser.full_name || '',
       department: targetUser.department || 'Engineering & IT',
-      role: targetUser.role === 'admin' ? 'admin' : targetUser.role === 'hr' ? 'hr' : 'technical',
+      role:
+        targetUser.role === 'admin'
+          ? 'admin'
+          : targetUser.role === 'hr'
+          ? 'hr'
+          : targetUser.role === 'sales_marketing'
+          ? 'sales_marketing'
+          : 'technical',
     });
   };
 
@@ -873,6 +880,7 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
                                   }`}
                                 >
                                   <option value="technical" className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100">Technical</option>
+                                  <option value="sales_marketing" className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100">Sales &amp; Marketing</option>
                                   <option value="hr" className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100">HR</option>
                                   <option value="admin" className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100">Admin</option>
                                 </select>
@@ -1008,6 +1016,7 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
                       className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/30"
                     >
                       <option value="technical">Technical (Personal Scope Only)</option>
+                      <option value="sales_marketing">Sales &amp; Marketing (Personal Scope Only)</option>
                       <option value="hr">HR (Org Analytics & JIRA Tickets)</option>
                       <option value="admin">Admin (Full Organization Telemetry)</option>
                     </select>
@@ -1142,6 +1151,9 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
                               >
                                 <option value="technical" className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 font-semibold">
                                   Technical (Personal Scope)
+                                </option>
+                                <option value="sales_marketing" className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 font-semibold">
+                                  Sales &amp; Marketing (Personal Scope)
                                 </option>
                                 <option value="hr" className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 font-semibold">
                                   HR (Analytics & JIRA)

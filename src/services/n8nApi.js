@@ -324,6 +324,22 @@ export async function testN8nConnection(baseUrl, apiKey) {
 }
 
 // Fetch Audit Log Rows directly from n8n Live Webhook Feed
+export async function fetchEmployeeDirectory() {
+  const targetUrl = 'https://n8n.srv1901759.hstgr.cloud/webhook/hr-employee-directory-live';
+  const fetchUrl = getProxiedUrl(targetUrl);
+  const res = await fetch(fetchUrl, {
+    headers: {
+      Accept: 'application/json',
+      ...getAuthHeaders(),
+    },
+  });
+  if (!res.ok) {
+    throw new Error(`Employee directory fetch failed (${res.status})`);
+  }
+  const data = await res.json();
+  return Array.isArray(data) ? data : (data?.data || []);
+}
+
 export async function fetchAuditLogs(config = getStoredConfig()) {
   const feedUrl = config.webhookUrl || 'https://n8n.srv1901759.hstgr.cloud/webhook/hr-agent-analytics-live';
   const targetUrl = getProxiedUrl(feedUrl);

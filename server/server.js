@@ -34,6 +34,9 @@ function normalizeRole(value) {
   const clean = String(value || '').trim().toLowerCase();
   if (clean === 'admin') return 'admin';
   if (clean === 'hr') return 'hr';
+  if (clean === 'sales_marketing' || clean === 'sales & marketing' || clean === 'sales and marketing') {
+    return 'sales_marketing';
+  }
   return 'technical';
 }
 
@@ -610,12 +613,20 @@ const authHandler = async (req, res) => {
           continue;
         }
 
-        if (rawRole && rawRole !== 'admin' && rawRole !== 'hr' && rawRole !== 'technical') {
+        const normalizedInputRole =
+          rawRole === 'sales & marketing' || rawRole === 'sales and marketing' ? 'sales_marketing' : rawRole;
+        if (
+          normalizedInputRole &&
+          normalizedInputRole !== 'admin' &&
+          normalizedInputRole !== 'hr' &&
+          normalizedInputRole !== 'technical' &&
+          normalizedInputRole !== 'sales_marketing'
+        ) {
           failed.push({ email: cleanEmail, full_name: fullName, error: `Invalid role "${rawRole}".` });
           continue;
         }
 
-        const role = normalizeRole(rawRole);
+        const role = normalizeRole(normalizedInputRole);
 
         if (existingEmailSet.has(cleanEmail) || seenBatchEmails.has(cleanEmail)) {
           skipped.push({ email: cleanEmail, full_name: fullName, reason: 'Already exists.' });
@@ -1573,6 +1584,11 @@ function isAllowedProxyTarget(rawUrl, dbUser) {
 
   const pathname = parsed.pathname.replace(/\/+$/, '');
   if (ALLOWED_PROXY_WEBHOOK_PATHS.has(pathname)) {
+    return { allowed: true };
+  }
+
+  // Allow Admin-only GreytHR employee directory feed
+  if (pathname === '/webhook/hr-employee-directory-live' && normalizeRole(dbUser?.role) === 'admin') {
     return { allowed: true };
   }
 
