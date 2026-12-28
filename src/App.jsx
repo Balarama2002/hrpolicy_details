@@ -20,7 +20,6 @@ import {
   testN8nConnection,
   parseFeedback,
 } from './services/n8nApi';
-import { EMPLOYEE_DIRECTORY } from './data/employeeDirectory';
 import { useAuth } from './context/AuthContext';
 import AuthPage from './components/auth/AuthPage';
 import AdminPortalModal from './components/admin/AdminPortalModal';
@@ -29,7 +28,8 @@ import { checkAndDispatchQuotaAlerts, getQuotaConfig, syncQuotaConfigFromServer,
 import { Bot, Loader2, Code2, Users, Bell, AlertTriangle, RotateCcw, X, Ticket, BarChart3, BookOpen } from 'lucide-react';
 
 export default function App() {
-  const { isAuthenticated, user, isAdmin, isHR, canViewOrgAnalytics, canViewJiraTickets, isLoading: isAuthLoading } = useAuth();
+  const { isAuthenticated, user, isAdmin, isHR, canViewOrgAnalytics, canViewJiraTickets, listUsers, isLoading: isAuthLoading } = useAuth();
+  const [directoryUsers, setDirectoryUsers] = useState([]);
   const [activeView, setActiveView] = useState('analytics');
   const [isAdminPortalOpen, setIsAdminPortalOpen] = useState(false);
   const [proactiveAlertNotice, setProactiveAlertNotice] = useState('');
@@ -96,6 +96,14 @@ export default function App() {
         }).catch(() => {});
       }
 
+      if (isAdmin && typeof listUsers === 'function') {
+        try {
+          const res = await listUsers();
+          const userList = Array.isArray(res) ? res : (res?.users || []);
+          setDirectoryUsers(userList);
+        } catch {}
+      }
+
       if (isAdmin && config.apiKey && config.baseUrl) {
         try {
           await testN8nConnection(config.baseUrl, config.apiKey);
@@ -114,6 +122,7 @@ export default function App() {
   useEffect(() => {
     if (!isAuthenticated) {
       setLogs([]);
+      setDirectoryUsers([]);
       return;
     }
     loadData();
@@ -259,25 +268,31 @@ export default function App() {
     };
   }, [logs, referenceDate]);
 
-  // Compute Employee Token Stats & Top Token Consumer across all 150 employees from Employee Details
+  // Compute Employee Token Stats & Top Token Consumer across all provisioned employees
   const employeeStats = useMemo(() => {
     const directoryMap = new Map();
+    const emailToKey = new Map();
 
-    // 1. Seed with all employees from Employee Details directory
-    EMPLOYEE_DIRECTORY.forEach((emp) => {
-      if (!emp.EmployeeName) return;
-      const cleanName = emp.EmployeeName.trim();
+    // 1. Seed with all provisioned employees from authenticated Admin directory
+    directoryUsers.forEach((emp) => {
+      const cleanName = String(emp.full_name || emp.name || emp.EmployeeName || emp.email || '').trim();
+      if (!cleanName) return;
       const key = cleanName.toLowerCase();
+      const empEmail = String(emp.email || '').trim().toLowerCase();
       if (!directoryMap.has(key)) {
         directoryMap.set(key, {
           name: cleanName,
-          manager: emp.ManagerName || 'N/A',
+          email: empEmail,
+          manager: emp.department || emp.ManagerName || 'N/A',
           queryCount: 0,
           promptTokens: 0,
           completionTokens: 0,
           totalTokens: 0,
           cost: 0,
         });
+      }
+      if (empEmail) {
+        emailToKey.set(empEmail, key);
       }
     });
 
@@ -286,11 +301,13 @@ export default function App() {
     // 2. Aggregate actual query logs into directory records
     filteredLogs.forEach((item) => {
       const rawName = (item.name || 'Anonymous Employee').trim();
-      const key = rawName.toLowerCase();
+      const rawEmail = String(item.user_email || item.EMAIL || item.email || '').trim().toLowerCase();
+      const key = (rawEmail && emailToKey.get(rawEmail)) || rawName.toLowerCase();
       let empRecord = directoryMap.get(key);
       if (!empRecord) {
         empRecord = {
           name: rawName,
+          email: rawEmail,
           manager: 'N/A',
           queryCount: 0,
           promptTokens: 0,
@@ -326,7 +343,7 @@ export default function App() {
     });
 
     return list;
-  }, [filteredLogs]);
+  }, [filteredLogs, directoryUsers]);
 
   const topConsumer = employeeStats.find(e => e.totalTokens > 0) || null;
 
