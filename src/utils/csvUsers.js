@@ -118,32 +118,34 @@ export function revalidateBulkRows(rows, existingUsers = []) {
       if (emailErr) {
         status = 'invalid';
         reason = emailErr;
-      const normalizedInputRole =
-        rawRole === 'sales & marketing' || rawRole === 'sales and marketing' ? 'sales_marketing' : rawRole;
-      if (
-        normalizedInputRole &&
-        normalizedInputRole !== 'technical' &&
-        normalizedInputRole !== 'hr' &&
-        normalizedInputRole !== 'admin' &&
-        normalizedInputRole !== 'sales_marketing'
-      ) {
-        status = 'invalid';
-        reason = `Invalid role "${rawRole}". Expected "technical", "sales_marketing", "hr", or "admin".`;
       } else {
-        normalizedRole =
-          normalizedInputRole === 'admin'
-            ? 'admin'
-            : normalizedInputRole === 'hr'
-            ? 'hr'
-            : normalizedInputRole === 'sales_marketing'
-            ? 'sales_marketing'
-            : 'technical';
-        if (existingEmailSet.has(email)) {
-          status = 'duplicate';
-          reason = 'Already exists in directory.';
-        } else if (seenCsvEmails.has(email)) {
-          status = 'duplicate';
-          reason = 'Duplicate email in CSV.';
+        const normalizedInputRole =
+          rawRole === 'sales & marketing' || rawRole === 'sales and marketing' ? 'sales_marketing' : rawRole;
+        if (
+          normalizedInputRole &&
+          normalizedInputRole !== 'technical' &&
+          normalizedInputRole !== 'hr' &&
+          normalizedInputRole !== 'admin' &&
+          normalizedInputRole !== 'sales_marketing'
+        ) {
+          status = 'invalid';
+          reason = `Invalid role "${rawRole}". Expected "technical", "sales_marketing", "hr", or "admin".`;
+        } else {
+          normalizedRole =
+            normalizedInputRole === 'admin'
+              ? 'admin'
+              : normalizedInputRole === 'hr'
+              ? 'hr'
+              : normalizedInputRole === 'sales_marketing'
+              ? 'sales_marketing'
+              : 'technical';
+          if (existingEmailSet.has(email)) {
+            status = 'duplicate';
+            reason = 'Already exists in directory.';
+          } else if (seenCsvEmails.has(email)) {
+            status = 'duplicate';
+            reason = 'Duplicate email in CSV.';
+          }
         }
       }
     }
