@@ -1398,6 +1398,109 @@ async function dispatchServerQuotaAlertIfNeeded(empUsage, settings) {
   }
 }
 
+async function syncTodayUsageFromAnalyticsFeed(settings) {
+  if (!pool) return [];
+  const logs = await fetchAnalyticsLogs();
+  if (!logs || logs.length === 0) return [];
+
+  const resets = JSON.parse(settings.resets_json || '{}');
+  const globalResetTime = settings.global_reset_at ? new Date(settings.global_reset_at).getTime() : 0;
+  const { todayStartTime, todayDateStr } = getIstTodayBounds();
+
+  const [userRows] = await pool.query('SELECT email, full_name FROM user_information');
+  const canonicalUsers = userRows.map((u) => {
+    const email = String(u.email || '').trim().toLowerCase();
+    const name = String(u.full_name || '').trim();
+    const nameLower = name.toLowerCase();
+    const words = nameLower.split(/\s+/).filter((w) => w.length >= 3);
+    return { email, name, nameLower, words };
+  });
+
+  const resolveUser = (rawEmail, rawName) => {
+    const le = String(rawEmail || '').trim().toLowerCase();
+    const ln = String(rawName || '').trim().toLowerCase();
+    if (le) {
+      const byEmail = canonicalUsers.find((u) => u.email === le);
+      if (byEmail) return byEmail;
+    }
+    if (ln) {
+      const byExact = canonicalUsers.find((u) => u.nameLower && u.nameLower === ln);
+      if (byExact) return byExact;
+      const logWords = ln.split(/\s+/).filter((w) => w.length >= 3);
+      if (logWords.length > 0) {
+        const byWords = canonicalUsers.find(
+          (u) => u.words.length > 0 && u.words.every((w) => logWords.includes(w))
+        ) || canonicalUsers.find(
+          (u) => u.words.length > 0 && logWords.every((w) => u.words.includes(w))
+        );
+        if (byWords) return byWords;
+      }
+    }
+    return null;
+  };
+
+  const byEmail = new Map();
+  for (const log of logs) {
+    const logTime = log.createdAt ? new Date(log.createdAt).getTime() : 0;
+    if (!logTime || logTime < todayStartTime) continue;
+    if (globalResetTime && logTime <= globalResetTime) continue;
+
+    const rawName = String(log.NAME || log.name || log.EmployeeName || '').trim();
+    const rawEmail = String(log.EMAIL || log.email || '').trim();
+    const matched = resolveUser(rawEmail, rawName);
+    const key = (matched?.email || rawEmail || rawName).toLowerCase();
+    if (!key) continue;
+
+    let empQueriesResetTime = 0;
+    let empTokensResetTime = 0;
+    const matchName = matched?.nameLower || rawName.toLowerCase();
+    for (const [rKey, resetObj] of Object.entries(resets || {})) {
+      const k = rKey.toLowerCase();
+      const rEmail = String(resetObj?.employeeEmail || resetObj?.email || '').trim().toLowerCase();
+      const rName = String(resetObj?.employeeName || (k.includes('@') ? '' : k)).trim().toLowerCase();
+      if ((key && (rEmail === key || k === key)) || (matchName && rName && rName === matchName)) {
+        const fallbackT = resetObj.timestamp || (!resetObj.resetQueriesAt && !resetObj.resetTokensAt && resetObj.resetAt ? new Date(resetObj.resetAt).getTime() : 0);
+        const qT = Number(resetObj.resetQueriesAt || fallbackT || 0);
+        const tT = Number(resetObj.resetTokensAt || fallbackT || 0);
+        if (qT > empQueriesResetTime) empQueriesResetTime = qT;
+        if (tT > empTokensResetTime) empTokensResetTime = tT;
+      }
+    }
+
+    const entry = byEmail.get(key) || {
+      email: key,
+      name: matched?.name || rawName || key,
+      todayQueries: 0,
+      todayTokens: 0,
+    };
+
+    if (!empQueriesResetTime || logTime > empQueriesResetTime) {
+      entry.todayQueries += 1;
+    }
+    if (!empTokensResetTime || logTime > empTokensResetTime) {
+      const pt = Number(log.PROMPT_TOKENS || log.promptTokens || 0);
+      const ct = Number(log.COMPLETION_TOKENS || log.completionTokens || 0);
+      const tt = Number(log.TOTAL_TOKENS || log.totalTokens || (pt + ct));
+      entry.todayTokens += tt;
+    }
+    byEmail.set(key, entry);
+  }
+
+  for (const emp of byEmail.values()) {
+    await pool.query(
+      `INSERT INTO employee_daily_usage (usage_date, email, employee_name, queries_used, tokens_used)
+       VALUES (?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         queries_used = GREATEST(queries_used, VALUES(queries_used)),
+         tokens_used = GREATEST(tokens_used, VALUES(tokens_used)),
+         employee_name = COALESCE(NULLIF(VALUES(employee_name), ''), employee_name)`,
+      [todayDateStr, emp.email, emp.name, emp.todayQueries, emp.todayTokens]
+    );
+  }
+
+  return Array.from(byEmail.values());
+}
+
 async function runServerQuotaAlertSweep() {
   if (!pool) return;
   try {
@@ -1405,57 +1508,14 @@ async function runServerQuotaAlertSweep() {
     const settings = rows[0];
     if (!settings) return;
 
-    const logs = await fetchAnalyticsLogs();
-    if (!logs || logs.length === 0) return;
+    const synced = await syncTodayUsageFromAnalyticsFeed(settings);
+    if (!synced || synced.length === 0) return;
 
-    const resets = JSON.parse(settings.resets_json || '{}');
     const msgLimit = Number(settings.daily_message_limit) || 5;
     const tknLimit = Number(settings.daily_token_limit) || 25000;
-    const globalResetTime = settings.global_reset_at ? new Date(settings.global_reset_at).getTime() : 0;
-    const { todayDateStr, todayStartTime } = getIstTodayBounds();
+    const { todayDateStr } = getIstTodayBounds();
 
-    const byEmployee = new Map();
-    for (const log of logs) {
-      const logTime = log.createdAt ? new Date(log.createdAt).getTime() : 0;
-      if (!logTime || logTime < todayStartTime) continue;
-      if (globalResetTime && logTime <= globalResetTime) continue;
-
-      const rawName = String(log.NAME || log.name || log.EmployeeName || '').trim();
-      const rawEmail = String(log.EMAIL || log.email || '').trim();
-      const key = (rawEmail || rawName).toLowerCase();
-      if (!key) continue;
-
-      let empResetTime = 0;
-      for (const [rKey, resetObj] of Object.entries(resets || {})) {
-        const k = rKey.toLowerCase();
-        const rName = String(resetObj?.employeeName || '').trim().toLowerCase();
-        const rEmail = String(resetObj?.email || '').trim().toLowerCase();
-        if ((rawEmail && ((rEmail && rEmail === rawEmail.toLowerCase()) || k === rawEmail.toLowerCase())) ||
-            (rawName && (k === rawName.toLowerCase() || (rName && rName === rawName.toLowerCase())))) {
-          const t = resetObj.timestamp || (resetObj.resetAt ? new Date(resetObj.resetAt).getTime() : 0);
-          if (t > empResetTime) empResetTime = t;
-        }
-      }
-      if (empResetTime && logTime <= empResetTime) continue;
-
-      const entry = byEmployee.get(key) || {
-        name: rawName || rawEmail,
-        email: rawEmail,
-        todayQueries: 0,
-        todayTokens: 0,
-      };
-      if (!entry.name && rawName) entry.name = rawName;
-      if (!entry.email && rawEmail) entry.email = rawEmail;
-
-      entry.todayQueries += 1;
-      const pt = Number(log.PROMPT_TOKENS || log.promptTokens || 0);
-      const ct = Number(log.COMPLETION_TOKENS || log.completionTokens || 0);
-      const tt = Number(log.TOTAL_TOKENS || log.totalTokens || (pt + ct));
-      entry.todayTokens += tt;
-      byEmployee.set(key, entry);
-    }
-
-    for (const emp of byEmployee.values()) {
+    for (const emp of synced) {
       const queryExceeded = msgLimit > 0 && emp.todayQueries >= msgLimit;
       const tokenExceeded = tknLimit > 0 && emp.todayTokens >= tknLimit;
       if (!queryExceeded && !tokenExceeded) continue;
@@ -1691,10 +1751,17 @@ const quotaHandler = async (req, res) => {
       const [userRows] = await pool.query(
         'SELECT email, full_name, department, role FROM user_information ORDER BY full_name ASC, email ASC'
       );
-      const [usageRows] = await pool.query(
+      let [usageRows] = await pool.query(
         'SELECT email, employee_name, queries_used, tokens_used, updated_at FROM employee_daily_usage WHERE usage_date = ?',
         [todayDateStr]
       );
+      if (usageRows.length === 0) {
+        await syncTodayUsageFromAnalyticsFeed(settings).catch(() => {});
+        [usageRows] = await pool.query(
+          'SELECT email, employee_name, queries_used, tokens_used, updated_at FROM employee_daily_usage WHERE usage_date = ?',
+          [todayDateStr]
+        );
+      }
 
       const usageMap = new Map();
       for (const u of usageRows) {
