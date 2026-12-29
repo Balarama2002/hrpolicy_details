@@ -25,6 +25,10 @@ import {
   browseConnectorFiles,
   browseSlackChannels,
   syncSelectedFilesToPinecone,
+  runTenantSandboxQuery,
+  applyTenantModelFallback,
+  generatePolicyGapDraft,
+  publishPolicyDraftToConnector,
 } from './services/n8nConnectorProvisioner.js';
 
 dotenv.config();
@@ -43,6 +47,16 @@ const userCreatedWebhookCooldown = new Map();
 /**
  * Dispatches user lifecycle & email events to the unified n8n email-service webhook.
  */
+function getEmailWebhookHeaders() {
+  const headers = { 'Content-Type': 'application/json' };
+  const u = process.env.N8N_WEBHOOK_BASIC_USER || process.env.N8N_EMAIL_BASIC_USER || '';
+  const p = process.env.N8N_WEBHOOK_BASIC_PASS || process.env.N8N_EMAIL_BASIC_PASS || '';
+  if (u && p) {
+    headers.Authorization = `Basic ${Buffer.from(`${u}:${p}`).toString('base64')}`;
+  }
+  return headers;
+}
+
 async function dispatchN8nEmailServiceWebhook(actionName, payload = {}) {
   const url = `${N8N_EMAIL_SERVICE_URL}?action=${encodeURIComponent(actionName)}&type=${encodeURIComponent(actionName)}`;
   const body = {
@@ -54,7 +68,7 @@ async function dispatchN8nEmailServiceWebhook(actionName, payload = {}) {
   try {
     const response = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getEmailWebhookHeaders(),
       body: JSON.stringify(body),
     });
     console.log(`[n8n Webhook] email-service (${actionName}) dispatched: HTTP ${response.status}`);
@@ -222,6 +236,24 @@ async function initDatabase() {
       try {
         await connection.query('ALTER TABLE `tenants` DROP INDEX `allowed_domain`');
       } catch (e) {}
+      for (const colDef of [
+        'ADD COLUMN `logo_url` MEDIUMTEXT NULL',
+        'ADD COLUMN `bot_display_name` VARCHAR(255) NULL',
+        'ADD COLUMN `welcome_message` TEXT NULL',
+        'ADD COLUMN `monthly_token_budget` BIGINT DEFAULT 5000000',
+        'ADD COLUMN `monthly_dollar_budget` DECIMAL(10,2) DEFAULT 50.00',
+        "ADD COLUMN `primary_model` VARCHAR(120) DEFAULT 'models/gemini-2.5-pro'",
+        'ADD COLUMN `use_primary_as_fallback` TINYINT(1) DEFAULT 0',
+        "ADD COLUMN `fallback_model` VARCHAR(120) DEFAULT 'models/gemini-2.5-flash'",
+        'ADD COLUMN `stakeholder_emails` TEXT NULL',
+        'ADD COLUMN `budget_alert_80_sent_month` VARCHAR(10) NULL',
+        'ADD COLUMN `budget_alert_100_sent_month` VARCHAR(10) NULL',
+        'ADD COLUMN `fallback_active` TINYINT(1) DEFAULT 0',
+      ]) {
+        try {
+          await connection.query(`ALTER TABLE \`tenants\` ${colDef}`);
+        } catch (e) {}
+      }
 
       console.log('[DB] Table `tenants` verified and ready.');
 
@@ -248,6 +280,24 @@ async function initDatabase() {
       `);
       console.log('[DB] Table `connector_configs` verified and ready.');
 
+      // Ensure `admin_audit_logs` table exists for Admin & Config Audit Trail
+      await connection.query(`
+        CREATE TABLE IF NOT EXISTS \`admin_audit_logs\` (
+          \`id\` BIGINT AUTO_INCREMENT PRIMARY KEY,
+          \`tenant_id\` INT NOT NULL DEFAULT 1,
+          \`actor_email\` VARCHAR(255) NOT NULL,
+          \`actor_name\` VARCHAR(255) NULL,
+          \`action_type\` VARCHAR(100) NOT NULL,
+          \`target_resource\` VARCHAR(255) NULL,
+          \`before_value\` TEXT NULL,
+          \`after_value\` TEXT NULL,
+          \`ip_address\` VARCHAR(64) NULL,
+          \`created_at\` DATETIME DEFAULT CURRENT_TIMESTAMP,
+          INDEX \`idx_admin_audit_tenant\` (\`tenant_id\`, \`created_at\`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      `);
+      console.log('[DB] Table `admin_audit_logs` verified and ready.');
+
       // Ensure `quota_settings` table exists automatically
       await connection.query(`
         CREATE TABLE IF NOT EXISTS \`quota_settings\` (
@@ -267,6 +317,9 @@ async function initDatabase() {
         VALUES (1, 5, 25000, 6, 'https://n8n.srv1901759.hstgr.cloud/webhook/quota-alert', '{}')
         ON DUPLICATE KEY UPDATE \`daily_message_limit\` = VALUES(\`daily_message_limit\`);
       `);
+      try {
+        await connection.query('ALTER TABLE `quota_settings` ADD COLUMN `alerts_sent_json` LONGTEXT NULL');
+      } catch (e) {}
       console.log('[DB] Table `quota_settings` verified and ready.');
 
       // Automatically upgrade cbala@techygeekhub.com to admin role
@@ -393,9 +446,11 @@ const authHandler = async (req, res) => {
 
     // Multi-tenant domain validation check (skip for tenant management endpoints)
     const tenantMgmtActions = new Set([
-      'list-tenants', 'add-tenant', 'update-tenant', 'update-tenant-status', 'delete-tenant',
+      'list-tenants', 'add-tenant', 'update-tenant', 'get-tenant-settings', 'update-tenant-branding', 'check-tenant-budget', 'update-tenant-status', 'delete-tenant',
       'list-connectors', 'save-connector', 'delete-connector', 'sync-connector', 'deploy-workspace', 'google-oauth-start', 'microsoft-oauth-start', 'entra-oauth-start',
-      'browse-connector-files', 'sync-selected-files', 'list-slack-channels', 'save-slack-channel', 'list-provider-models', 'bulk-add-users'
+      'browse-connector-files', 'sync-selected-files', 'list-slack-channels', 'save-slack-channel', 'list-provider-models', 'bulk-add-users', 'test-rag-chat',
+      'n8n-analytics-feed', 'n8n-jira-sync', 'n8n-quota-alert', 'n8n-test-connection', 'list-admin-audit-logs', 'log-admin-action',
+      'generate-policy-draft', 'publish-policy-draft'
     ]);
     if (email && !tenantMgmtActions.has(action)) {
       const matchedTenant = await resolveTenantForEmail(email);
@@ -437,9 +492,9 @@ const authHandler = async (req, res) => {
       const n8nWebhookBase = process.env.N8N_EMAIL_SERVICE_WEBHOOK_URL || 'https://n8n.srv1901759.hstgr.cloud/webhook/email-service';
       const n8nWebhook = `${n8nWebhookBase}?action=send_otp&type=send_otp`;
       try {
-        await fetch(n8nWebhook, {
+        const n8nRes = await fetch(n8nWebhook, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: getEmailWebhookHeaders(),
           body: JSON.stringify({
             action: 'send_otp',
             type: 'send_otp',
@@ -455,6 +510,9 @@ const authHandler = async (req, res) => {
             timestamp: new Date().toISOString()
           })
         });
+        if (!n8nRes.ok) {
+          throw new Error(`n8n email-service returned HTTP ${n8nRes.status}`);
+        }
         console.log(`[n8n Webhook OTP] Dispatched code to email-service for ${email}`);
       } catch (webhookErr) {
         // Fallback to SMTP
@@ -860,6 +918,9 @@ const authHandler = async (req, res) => {
     const primaryContactEmail = (body.primary_contact_email || body.primaryContactEmail || '').trim().toLowerCase();
     const industry = (body.industry || 'Technology').trim();
     const planTier = (body.plan_tier || body.planTier || 'enterprise').trim().toLowerCase();
+    const logoUrl = (body.logo_url || body.logoUrl || '').trim() || null;
+    const botDisplayName = (body.bot_display_name || body.botDisplayName || '').trim() || null;
+    const welcomeMessage = (body.welcome_message || body.welcomeMessage || '').trim() || null;
     const n8nFolderId = (body.n8n_folder_id || body.n8nFolderId || '').trim() || null;
     const provisionAdmin = body.provision_admin !== false && body.provisionAdmin !== false;
 
@@ -890,9 +951,9 @@ const authHandler = async (req, res) => {
       const pineconeNamespace = `tenant_${tenantKey}`;
 
       const [result] = await pool.query(
-        `INSERT INTO tenants (tenant_key, company_name, allowed_domain, primary_contact_name, primary_contact_email, industry, plan_tier, pinecone_namespace, n8n_folder_id, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', NOW(), NOW())`,
-        [tenantKey, companyName, allowedDomain, primaryContactName || null, primaryContactEmail || null, industry, planTier, pineconeNamespace, n8nFolderId]
+        `INSERT INTO tenants (tenant_key, company_name, allowed_domain, primary_contact_name, primary_contact_email, industry, plan_tier, logo_url, bot_display_name, welcome_message, pinecone_namespace, n8n_folder_id, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', NOW(), NOW())`,
+        [tenantKey, companyName, allowedDomain, primaryContactName || null, primaryContactEmail || null, industry, planTier, logoUrl, botDisplayName, welcomeMessage, pineconeNamespace, n8nFolderId]
       );
 
       const newTenantId = result.insertId;
@@ -950,6 +1011,9 @@ const authHandler = async (req, res) => {
     const primaryContactEmail = (body.primary_contact_email || body.primaryContactEmail || '').trim().toLowerCase();
     const industry = (body.industry || 'Technology').trim();
     const planTier = (body.plan_tier || body.planTier || 'enterprise').trim().toLowerCase();
+    const logoUrl = body.logo_url !== undefined ? ((body.logo_url || '').trim() || null) : undefined;
+    const botDisplayName = body.bot_display_name !== undefined ? ((body.bot_display_name || '').trim() || null) : undefined;
+    const welcomeMessage = body.welcome_message !== undefined ? ((body.welcome_message || '').trim() || null) : undefined;
 
     if (!tenantId || !companyName) {
       return res.status(400).json({ success: false, error: 'Tenant ID and Company Name are required.' });
@@ -957,11 +1021,254 @@ const authHandler = async (req, res) => {
     try {
       await pool.query(
         `UPDATE tenants
-         SET company_name = ?, primary_contact_name = ?, primary_contact_email = ?, industry = ?, plan_tier = ?, updated_at = NOW()
+         SET company_name = ?, primary_contact_name = ?, primary_contact_email = ?, industry = ?, plan_tier = ?,
+             logo_url = COALESCE(?, logo_url), bot_display_name = COALESCE(?, bot_display_name), welcome_message = COALESCE(?, welcome_message),
+             updated_at = NOW()
          WHERE id = ?`,
-        [companyName, primaryContactName || null, primaryContactEmail || null, industry, planTier, tenantId]
+        [companyName, primaryContactName || null, primaryContactEmail || null, industry, planTier, logoUrl === undefined ? null : logoUrl, botDisplayName === undefined ? null : botDisplayName, welcomeMessage === undefined ? null : welcomeMessage, tenantId]
       );
       return res.json({ success: true, message: `Customer "${companyName}" updated successfully.` });
+    } catch (err) {
+      return res.status(500).json({ success: false, error: err.message });
+    }
+  }
+
+  if (action === 'get-tenant-settings') {
+    const tenantId = Number(query.tenant_id || body.tenant_id || body.id || 1);
+    try {
+      const [rows] = await pool.query('SELECT * FROM tenants WHERE id = ? LIMIT 1', [tenantId]);
+      if (rows.length === 0) {
+        return res.status(404).json({ success: false, error: 'Tenant not found.' });
+      }
+      return res.json({ success: true, tenant: rows[0] });
+    } catch (err) {
+      return res.status(500).json({ success: false, error: err.message });
+    }
+  }
+
+  if (action === 'update-tenant-branding') {
+    const tenantId = Number(body.id || body.tenant_id || 1);
+    const companyName = (body.company_name || '').trim();
+    if (!tenantId || !companyName) {
+      return res.status(400).json({ success: false, error: 'Tenant ID and Company Name are required.' });
+    }
+    try {
+      await pool.query(
+        `UPDATE tenants
+         SET company_name = ?,
+             industry = COALESCE(?, industry),
+             primary_contact_name = ?,
+             primary_contact_email = ?,
+             logo_url = ?,
+             bot_display_name = ?,
+             welcome_message = ?,
+             monthly_token_budget = COALESCE(?, monthly_token_budget),
+             monthly_dollar_budget = COALESCE(?, monthly_dollar_budget),
+             primary_model = COALESCE(?, primary_model),
+             use_primary_as_fallback = COALESCE(?, use_primary_as_fallback),
+             fallback_model = COALESCE(?, fallback_model),
+             stakeholder_emails = COALESCE(?, stakeholder_emails),
+             updated_at = NOW()
+         WHERE id = ?`,
+        [
+          companyName,
+          body.industry ? String(body.industry).trim() : null,
+          body.primary_contact_name ? String(body.primary_contact_name).trim() : null,
+          body.primary_contact_email ? String(body.primary_contact_email).trim().toLowerCase() : null,
+          body.logo_url ? String(body.logo_url).trim() : null,
+          body.bot_display_name ? String(body.bot_display_name).trim() : null,
+          body.welcome_message ? String(body.welcome_message).trim() : null,
+          body.monthly_token_budget !== undefined ? Number(body.monthly_token_budget) : null,
+          body.monthly_dollar_budget !== undefined ? Number(body.monthly_dollar_budget) : null,
+          body.primary_model ? String(body.primary_model).trim() : null,
+          body.use_primary_as_fallback !== undefined ? (body.use_primary_as_fallback ? 1 : 0) : null,
+          body.fallback_model ? String(body.fallback_model).trim() : null,
+          body.stakeholder_emails !== undefined ? String(body.stakeholder_emails || '').trim() : null,
+          tenantId,
+        ]
+      );
+      const [rows] = await pool.query('SELECT * FROM tenants WHERE id = ? LIMIT 1', [tenantId]);
+      return res.json({ success: true, message: 'Workspace branding saved.', tenant: rows[0] || null });
+    } catch (err) {
+      return res.status(500).json({ success: false, error: err.message });
+    }
+  }
+
+  if (action === 'check-tenant-budget') {
+    const tenantId = Number(body.tenant_id || body.id || 1);
+    const monthlyTokens = Number(body.monthly_tokens || 0);
+    const monthlyCost = Number(body.monthly_cost || 0);
+    const monthKey = new Date().toISOString().slice(0, 7);
+    try {
+      const [rows] = await pool.query('SELECT * FROM tenants WHERE id = ? LIMIT 1', [tenantId]);
+      const tenant = rows[0];
+      if (!tenant) return res.status(404).json({ success: false, error: 'Tenant not found.' });
+
+      const tokenBudget = Number(tenant.monthly_token_budget || 5000000);
+      const dollarBudget = Number(tenant.monthly_dollar_budget || 50);
+      const fallbackModel = tenant.fallback_model || 'models/gemini-2.5-flash';
+      const tokenPct = tokenBudget > 0 ? (monthlyTokens / tokenBudget) * 100 : 0;
+      const dollarPct = dollarBudget > 0 ? (monthlyCost / dollarBudget) * 100 : 0;
+      const maxPct = Math.max(tokenPct, dollarPct);
+
+      let triggered80 = false;
+      let triggered100 = false;
+      let fallbackResult = null;
+      const slug = String(tenant.tenant_key || tenant.company_name || 'tenant').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+      const alertWebhook = tenantId === 1
+        ? 'https://n8n.srv1901759.hstgr.cloud/webhook/quota-alert'
+        : `https://n8n.srv1901759.hstgr.cloud/webhook/${slug}-quota-alert`;
+
+      if (maxPct >= 80 && tenant.budget_alert_80_sent_month !== monthKey) {
+        triggered80 = true;
+        const msg80 = `⚠️ AI Budget 80% Warning (${tenant.company_name}): ${Math.round(maxPct)}% used (${monthlyTokens.toLocaleString()} / ${tokenBudget.toLocaleString()} tokens, $${monthlyCost.toFixed(2)} / $${dollarBudget.toFixed(2)}).`;
+        await pool.query('UPDATE tenants SET budget_alert_80_sent_month = ? WHERE id = ?', [monthKey, tenantId]);
+        await fetch(alertWebhook, {
+          method: 'POST',
+          headers: getEmailWebhookHeaders(),
+          body: JSON.stringify({ event: 'TENANT_AI_BUDGET_80', tenant: tenant.company_name, summary: msg80 }),
+        }).catch(() => {});
+        const recipients = String(tenant.stakeholder_emails || tenant.primary_contact_email || '').trim();
+        if (recipients) {
+          await dispatchN8nEmailServiceWebhook('budget_alert', {
+            email: recipients,
+            company_name: tenant.company_name,
+            subject: `AI Budget 80% Warning — ${tenant.company_name}`,
+            summary: msg80,
+          });
+        }
+      }
+
+      if (maxPct >= 100 && tenant.budget_alert_100_sent_month !== monthKey) {
+        triggered100 = true;
+        fallbackResult = await applyTenantModelFallback(tenant, fallbackModel).catch((e) => ({ applied: false, error: e.message }));
+        const msg100 = `🚨 AI Budget 100% Reached (${tenant.company_name}): ${Math.round(maxPct)}% used. Automatic fallback to ${fallbackModel} ${fallbackResult?.applied ? 'activated' : 'triggered'}.`;
+        await pool.query(
+          'UPDATE tenants SET budget_alert_100_sent_month = ?, fallback_active = 1 WHERE id = ?',
+          [monthKey, tenantId]
+        );
+        await fetch(alertWebhook, {
+          method: 'POST',
+          headers: getEmailWebhookHeaders(),
+          body: JSON.stringify({ event: 'TENANT_AI_BUDGET_100_FALLBACK', tenant: tenant.company_name, summary: msg100 }),
+        }).catch(() => {});
+        const recipients = String(tenant.stakeholder_emails || tenant.primary_contact_email || '').trim();
+        if (recipients) {
+          await dispatchN8nEmailServiceWebhook('budget_alert', {
+            email: recipients,
+            company_name: tenant.company_name,
+            subject: `AI Budget 100% Reached & Fallback Activated — ${tenant.company_name}`,
+            summary: msg100,
+          });
+        }
+      }
+
+      return res.json({
+        success: true,
+        month: monthKey,
+        maxPct: Math.round(maxPct),
+        triggered80,
+        triggered100,
+        fallbackActive: Boolean(tenant.fallback_active || triggered100),
+        fallbackModel,
+        fallbackResult,
+      });
+    } catch (err) {
+      return res.status(500).json({ success: false, error: err.message });
+    }
+  }
+
+  if (action === 'n8n-analytics-feed') {
+    const tenantName = query.tenant_name || body.tenant_name || '';
+    const params = new URLSearchParams();
+    if (tenantName) params.set('tenant_name', String(tenantName).trim());
+    params.set('_t', String(Date.now()));
+    try {
+      const upstream = await fetch(`https://n8n.srv1901759.hstgr.cloud/webhook/hr-agent-analytics-live?${params.toString()}`, {
+        method: 'GET',
+        headers: { ...getEmailWebhookHeaders(), Accept: 'application/json' },
+      });
+      const text = await upstream.text();
+      return res.status(upstream.status).send(text || '[]');
+    } catch (err) {
+      return res.status(502).json({ success: false, error: err.message });
+    }
+  }
+
+  if (action === 'n8n-jira-sync') {
+    try {
+      const upstream = await fetch('https://n8n.srv1901759.hstgr.cloud/webhook/sync-jira-ticket-status', {
+        method: 'POST',
+        headers: getEmailWebhookHeaders(),
+        body: JSON.stringify(body || {}),
+      });
+      const text = await upstream.text();
+      return res.status(upstream.status).send(text || JSON.stringify({ success: upstream.ok }));
+    } catch (err) {
+      return res.status(502).json({ success: false, error: err.message });
+    }
+  }
+
+  if (action === 'n8n-quota-alert') {
+    const targetUrl = String(body.webhook_url || '').trim() || 'https://n8n.srv1901759.hstgr.cloud/webhook/quota-alert';
+    try {
+      const upstream = await fetch(targetUrl, {
+        method: 'POST',
+        headers: getEmailWebhookHeaders(),
+        body: JSON.stringify(body.payload || body),
+      });
+      const text = await upstream.text();
+      return res.status(upstream.status).json({ success: upstream.ok, status: upstream.status, body: text });
+    } catch (err) {
+      return res.status(502).json({ success: false, error: err.message });
+    }
+  }
+
+  if (action === 'n8n-test-connection') {
+    const base = String(body.baseUrl || process.env.N8N_BASE_URL || 'https://n8n.srv1901759.hstgr.cloud').replace(/\/+$/, '');
+    const key = String(body.apiKey || process.env.N8N_API_KEY || '').trim();
+    const start = Date.now();
+    try {
+      const upstream = await fetch(`${base}/api/v1/workflows?limit=1`, {
+        headers: { 'X-N8N-API-KEY': key, Accept: 'application/json' },
+      });
+      const data = await upstream.json().catch(() => ({}));
+      if (!upstream.ok) return res.status(upstream.status).json({ success: false, error: data?.message || `HTTP ${upstream.status}` });
+      return res.json({ success: true, latencyMs: Date.now() - start, message: `Connected (${Date.now() - start}ms)`, data });
+    } catch (err) {
+      return res.status(502).json({ success: false, error: err.message });
+    }
+  }
+
+  if (action === 'list-admin-audit-logs') {
+    const tid = Number(query.tenant_id || body.tenant_id || 0);
+    try {
+      const [rows] = tid
+        ? await pool.query('SELECT * FROM admin_audit_logs WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 200', [tid])
+        : await pool.query('SELECT * FROM admin_audit_logs ORDER BY created_at DESC LIMIT 200');
+      return res.json({ success: true, logs: rows });
+    } catch (err) {
+      return res.status(500).json({ success: false, error: err.message });
+    }
+  }
+
+  if (action === 'log-admin-action') {
+    try {
+      await pool.query(
+        `INSERT INTO admin_audit_logs (tenant_id, actor_email, actor_name, action_type, target_resource, before_value, after_value, ip_address)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          Number(body.tenant_id || 1),
+          String(body.actor_email || 'admin'),
+          String(body.actor_name || 'Admin'),
+          String(body.action_type || 'config_updated'),
+          String(body.target_resource || ''),
+          body.before_value !== undefined && body.before_value !== null ? String(typeof body.before_value === 'object' ? JSON.stringify(body.before_value) : body.before_value) : null,
+          body.after_value !== undefined && body.after_value !== null ? String(typeof body.after_value === 'object' ? JSON.stringify(body.after_value) : body.after_value) : null,
+          String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || ''),
+        ]
+      );
+      return res.json({ success: true });
     } catch (err) {
       return res.status(500).json({ success: false, error: err.message });
     }
@@ -1387,6 +1694,79 @@ const authHandler = async (req, res) => {
     }
   }
 
+  if (action === 'test-rag-chat') {
+    const tenantId = Number(body.tenant_id || query.tenant_id || 1);
+    const question = String(body.question || '').trim();
+    const userName = String(body.user_name || '').trim();
+    const userEmail = String(body.user_email || '').trim();
+    try {
+      const [tenantRows] = await pool.query('SELECT * FROM tenants WHERE id = ? LIMIT 1', [tenantId]);
+      const tenant = tenantRows[0] || { id: tenantId, company_name: 'TechyGeekHub' };
+      const result = await runTenantSandboxQuery(tenant, question, userName, userEmail);
+      return res.json({ success: true, ...result });
+    } catch (err) {
+      return res.status(400).json({ success: false, error: err.message });
+    }
+  }
+
+  if (action === 'generate-policy-draft') {
+    const tenantId = Number(body.tenant_id || query.tenant_id || 1);
+    const question = String(body.question || '').trim();
+    const topic = String(body.topic || 'General HR Policies').trim();
+    const occurrences = Number(body.occurrences || 1);
+    const sampleAnswer = String(body.sample_answer || '').trim();
+    try {
+      const [tenantRows] = await pool.query('SELECT * FROM tenants WHERE id = ? LIMIT 1', [tenantId]);
+      const tenant = tenantRows[0] || { id: tenantId, company_name: 'TechyGeekHub' };
+      const [connectors] = await pool.query('SELECT * FROM connector_configs WHERE tenant_id = ? AND category = ?', [tenantId, 'llm']);
+      const draft = await generatePolicyGapDraft(tenant, { question, topic, occurrences, sampleAnswer, connectors });
+      return res.json({ success: true, ...draft });
+    } catch (err) {
+      return res.status(400).json({ success: false, error: err.message });
+    }
+  }
+
+  if (action === 'publish-policy-draft') {
+    const tenantId = Number(body.tenant_id || query.tenant_id || 1);
+    const connectorId = Number(body.connector_id || 0);
+    const folderId = String(body.folder_id || '').trim();
+    const fileName = String(body.file_name || '').trim();
+    const content = String(body.content || '').trim();
+    const question = String(body.question || '').trim();
+    const actorEmail = String(body.actor_email || 'hr-admin').trim();
+    const actorName = String(body.actor_name || 'HR Admin').trim();
+    if (!connectorId) {
+      return res.status(400).json({ success: false, error: 'Please select a SharePoint or Google Drive connector.' });
+    }
+    try {
+      const [tenantRows] = await pool.query('SELECT * FROM tenants WHERE id = ? LIMIT 1', [tenantId]);
+      const tenant = tenantRows[0] || { id: tenantId, company_name: 'TechyGeekHub' };
+      const [connRows] = await pool.query('SELECT * FROM connector_configs WHERE id = ? AND tenant_id = ? LIMIT 1', [connectorId, tenantId]);
+      const connector = connRows[0];
+      if (!connector) {
+        return res.status(404).json({ success: false, error: 'Selected knowledge source connector not found.' });
+      }
+      const published = await publishPolicyDraftToConnector(tenant, connector, { fileName, content, folderId });
+      await pool.query(
+        `INSERT INTO admin_audit_logs (tenant_id, actor_email, actor_name, action_type, target_resource, before_value, after_value, ip_address)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          tenantId,
+          actorEmail,
+          actorName,
+          'publish_policy_draft',
+          published?.file?.name || fileName,
+          question ? `Gap: ${question.slice(0, 120)}` : 'Policy Gap',
+          `${connector.provider} (${published.mode})`,
+          String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || ''),
+        ]
+      ).catch(() => {});
+      return res.json({ success: true, ...published });
+    } catch (err) {
+      return res.status(400).json({ success: false, error: err.message });
+    }
+  }
+
   if (action === 'save-slack-channel') {
     const connId = Number(body.id || query.id);
     const tenantId = Number(body.tenant_id || query.tenant_id || 1);
@@ -1661,8 +2041,198 @@ app.all('/api/auth', authHandler);
 app.all('/api/auth.php', authHandler);
 
 // -----------------------------------------------------------------------------
-// QUOTA CONTROLLER (Pre-Flight Gate for n8n & Admin Portal)
+// QUOTA CONTROLLER & SERVER-SIDE ALERT SWEEP (Pre-Flight Gate for n8n & Admin)
 // -----------------------------------------------------------------------------
+function getIstTodayBounds() {
+  try {
+    const formatter = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
+    const todayDateStr = formatter.format(new Date());
+    return {
+      todayDateStr,
+      todayStartTime: new Date(`${todayDateStr}T00:00:00+05:30`).getTime(),
+    };
+  } catch (e) {
+    const fallback = new Date();
+    fallback.setHours(0, 0, 0, 0);
+    return {
+      todayDateStr: fallback.toISOString().slice(0, 10),
+      todayStartTime: fallback.getTime(),
+    };
+  }
+}
+
+async function fetchAnalyticsLogs() {
+  try {
+    const feedRes = await fetch(`https://n8n.srv1901759.hstgr.cloud/webhook/hr-agent-analytics-live?_t=${Date.now()}`, {
+      method: 'GET',
+      headers: { ...getEmailWebhookHeaders(), Accept: 'application/json' },
+    });
+    if (!feedRes.ok) {
+      console.error(`[Quota] Analytics feed returned HTTP ${feedRes.status}`);
+      return null;
+    }
+    const data = await feedRes.json();
+    return Array.isArray(data) ? data : [];
+  } catch (err) {
+    console.error('[Quota] Failed to fetch analytics feed:', err.message);
+    return null;
+  }
+}
+
+const inFlightServerQuotaAlerts = new Set();
+
+async function dispatchServerQuotaAlertIfNeeded(empUsage, settings) {
+  if (!empUsage || !empUsage.isExceeded || !pool) return false;
+
+  const intervalHours = Number(settings.alert_interval_hours) || 6;
+  const cooldownMs = intervalHours * 60 * 60 * 1000;
+  const alertKey = (empUsage.email || empUsage.name || 'unknown').trim().toLowerCase();
+  const lockKey = `${alertKey}_${empUsage.dateStr}`;
+  if (inFlightServerQuotaAlerts.has(lockKey)) return false;
+
+  inFlightServerQuotaAlerts.add(lockKey);
+  try {
+    let alertsSent = {};
+    try {
+      alertsSent = JSON.parse(settings.alerts_sent_json || '{}') || {};
+    } catch {
+      alertsSent = {};
+    }
+
+    const lastSentAt = Number(alertsSent[alertKey] || 0);
+    if (lastSentAt && Date.now() - lastSentAt < cooldownMs) {
+      return false;
+    }
+
+    alertsSent[alertKey] = Date.now();
+    await pool.query('UPDATE quota_settings SET alerts_sent_json = ? WHERE id = 1', [JSON.stringify(alertsSent)]);
+    settings.alerts_sent_json = JSON.stringify(alertsSent);
+
+    const targetUrl = String(settings.teams_webhook_url || '').trim() || 'https://n8n.srv1901759.hstgr.cloud/webhook/quota-alert';
+    const payload = {
+      event: 'QUOTA_EXCEEDED',
+      alertType: 'DAILY_LIMIT_BREACH',
+      severity: 'WARNING',
+      employeeName: empUsage.name,
+      employeeEmail: empUsage.email,
+      department: 'Engineering & IT',
+      todayQueries: empUsage.todayQueries,
+      queryLimit: empUsage.queryLimit,
+      queryPercentage: empUsage.queryPercentage,
+      todayTokens: empUsage.todayTokens,
+      tokenLimit: empUsage.tokenLimit,
+      tokenPercentage: empUsage.tokenPercentage,
+      exceededMetric: empUsage.exceededMetric,
+      date: empUsage.dateStr,
+      timestamp: new Date().toISOString(),
+      channel: 'Microsoft Teams',
+      summary: `⚠️ Quota Alert: ${empUsage.name} exceeded daily allowance: ${empUsage.todayQueries}/${empUsage.queryLimit} queries, ${empUsage.todayTokens.toLocaleString()}/${empUsage.tokenLimit.toLocaleString()} tokens.`,
+    };
+
+    const res = await fetch(targetUrl, {
+      method: 'POST',
+      headers: getEmailWebhookHeaders(),
+      body: JSON.stringify(payload),
+    });
+    console.log(`[Quota Alert] Server dispatched Teams alert for ${empUsage.name} (${empUsage.exceededMetric}) -> HTTP ${res.status}`);
+    return res.ok;
+  } catch (err) {
+    console.error(`[Quota Alert] Server dispatch failed for ${empUsage.name}:`, err.message);
+    return false;
+  } finally {
+    inFlightServerQuotaAlerts.delete(lockKey);
+  }
+}
+
+async function runServerQuotaAlertSweep() {
+  if (!pool) return;
+  try {
+    const [rows] = await pool.query('SELECT * FROM quota_settings WHERE id = 1 LIMIT 1');
+    const settings = rows[0];
+    if (!settings) return;
+
+    const logs = await fetchAnalyticsLogs();
+    if (!logs || logs.length === 0) return;
+
+    const resets = JSON.parse(settings.resets_json || '{}');
+    const msgLimit = Number(settings.daily_message_limit) || 5;
+    const tknLimit = Number(settings.daily_token_limit) || 25000;
+    const globalResetTime = settings.global_reset_at ? new Date(settings.global_reset_at).getTime() : 0;
+    const { todayDateStr, todayStartTime } = getIstTodayBounds();
+
+    const byEmployee = new Map();
+    for (const log of logs) {
+      const logTime = log.createdAt ? new Date(log.createdAt).getTime() : 0;
+      if (!logTime || logTime < todayStartTime) continue;
+      if (globalResetTime && logTime <= globalResetTime) continue;
+
+      const rawName = String(log.NAME || log.name || log.EmployeeName || '').trim();
+      const rawEmail = String(log.EMAIL || log.email || '').trim();
+      const key = (rawEmail || rawName).toLowerCase();
+      if (!key) continue;
+
+      let empResetTime = 0;
+      for (const [rKey, resetObj] of Object.entries(resets || {})) {
+        const k = rKey.toLowerCase();
+        const rName = String(resetObj?.employeeName || '').trim().toLowerCase();
+        const rEmail = String(resetObj?.email || '').trim().toLowerCase();
+        if ((rawEmail && ((rEmail && rEmail === rawEmail.toLowerCase()) || k === rawEmail.toLowerCase())) ||
+            (rawName && (k === rawName.toLowerCase() || (rName && rName === rawName.toLowerCase())))) {
+          const t = resetObj.timestamp || (resetObj.resetAt ? new Date(resetObj.resetAt).getTime() : 0);
+          if (t > empResetTime) empResetTime = t;
+        }
+      }
+      if (empResetTime && logTime <= empResetTime) continue;
+
+      const entry = byEmployee.get(key) || {
+        name: rawName || rawEmail,
+        email: rawEmail,
+        todayQueries: 0,
+        todayTokens: 0,
+      };
+      if (!entry.name && rawName) entry.name = rawName;
+      if (!entry.email && rawEmail) entry.email = rawEmail;
+
+      entry.todayQueries += 1;
+      const pt = Number(log.PROMPT_TOKENS || log.promptTokens || 0);
+      const ct = Number(log.COMPLETION_TOKENS || log.completionTokens || 0);
+      const tt = Number(log.TOTAL_TOKENS || log.totalTokens || (pt + ct));
+      entry.todayTokens += tt;
+      byEmployee.set(key, entry);
+    }
+
+    for (const emp of byEmployee.values()) {
+      const queryExceeded = msgLimit > 0 && emp.todayQueries >= msgLimit;
+      const tokenExceeded = tknLimit > 0 && emp.todayTokens >= tknLimit;
+      if (!queryExceeded && !tokenExceeded) continue;
+
+      await dispatchServerQuotaAlertIfNeeded(
+        {
+          name: emp.name,
+          email: emp.email,
+          todayQueries: emp.todayQueries,
+          queryLimit: msgLimit,
+          queryPercentage: msgLimit > 0 ? Math.round((emp.todayQueries / msgLimit) * 100) : 0,
+          todayTokens: emp.todayTokens,
+          tokenLimit: tknLimit,
+          tokenPercentage: tknLimit > 0 ? Math.round((emp.todayTokens / tknLimit) * 100) : 0,
+          exceededMetric: queryExceeded && tokenExceeded ? 'both' : queryExceeded ? 'queries' : 'tokens',
+          isExceeded: true,
+          dateStr: todayDateStr,
+        },
+        settings
+      );
+    }
+  } catch (err) {
+    console.error('[Quota Alert Sweep] Error:', err.message);
+  }
+}
+
 const quotaHandler = async (req, res) => {
   const action = req.query.action || req.body?.action || 'check';
 
@@ -1748,27 +2318,22 @@ const quotaHandler = async (req, res) => {
         return res.status(400).json({ allowed: true, error: 'User identifier required (pass ?user=name or ?email=email)' });
       }
 
-      // Fetch live audit logs from n8n webhook
-      let logs = [];
-      try {
-        const feedRes = await fetch('https://n8n.srv1901759.hstgr.cloud/webhook/hr-agent-analytics-live');
-        if (feedRes.ok) logs = await feedRes.json();
-      } catch (e) {}
+      // Fetch live audit logs from n8n webhook (with Basic Auth headers)
+      const logs = await fetchAnalyticsLogs();
+      if (logs === null) {
+        return res.status(502).json({
+          allowed: false,
+          status: 'FEED_UNAVAILABLE',
+          error: 'Unable to verify usage logs from analytics feed',
+          replyMessage: '⚠️ Unable to verify your daily usage right now. Please try again in a moment.',
+        });
+      }
 
       const targetName = userParam.toLowerCase();
       const targetEmail = emailParam.toLowerCase();
 
       // Compute today's start in IST (Asia/Kolkata, UTC+5:30) to exactly match India business hours and browser UI
-      let todayStartTime = 0;
-      try {
-        const formatter = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' });
-        const todayDateStr = formatter.format(new Date());
-        todayStartTime = new Date(`${todayDateStr}T00:00:00+05:30`).getTime();
-      } catch (e) {
-        const fallback = new Date();
-        fallback.setHours(0, 0, 0, 0);
-        todayStartTime = fallback.getTime();
-      }
+      const { todayDateStr, todayStartTime } = getIstTodayBounds();
 
       let todayQueries = 0;
       let todayTokens = 0;
@@ -1832,6 +2397,23 @@ const quotaHandler = async (req, res) => {
       const isNearLimit = !isExceeded && (queryPct >= 85 || tokenPct >= 85);
 
       if (isExceeded) {
+        dispatchServerQuotaAlertIfNeeded(
+          {
+            name: userParam || emailParam,
+            email: emailParam || '',
+            todayQueries,
+            queryLimit: msgLimit,
+            queryPercentage: queryPct,
+            todayTokens,
+            tokenLimit: tknLimit,
+            tokenPercentage: tokenPct,
+            exceededMetric: queriesExceeded && tokensExceeded ? 'both' : queriesExceeded ? 'queries' : 'tokens',
+            isExceeded: true,
+            dateStr: todayDateStr,
+          },
+          settings
+        ).catch(() => {});
+
         const limitDesc = queriesExceeded ? `${todayQueries}/${msgLimit} questions` : `${todayTokens.toLocaleString()} / ${tknLimit.toLocaleString()} tokens`;
         return res.json({
           allowed: false,
@@ -2199,4 +2781,7 @@ app.use((req, res) => {
 app.listen(PORT, '0.0.0.0', async () => {
   console.log(`[App] TGH HR Agent Analytics server running on port ${PORT}`);
   await initDatabase();
+  // Run server-side quota alert sweep every 2 minutes so Teams alerts fire 24/7 even when no browser UI is open
+  setTimeout(() => runServerQuotaAlertSweep().catch(() => {}), 30 * 1000);
+  setInterval(() => runServerQuotaAlertSweep().catch(() => {}), 2 * 60 * 1000);
 });

@@ -7,7 +7,6 @@ import SearchTrendChart from './components/SearchTrendChart';
 import TokenAnalyticsChart from './components/TokenAnalyticsChart';
 import ResolutionPieChart from './components/ResolutionPieChart';
 import TopTokenUsersCard from './components/TopTokenUsersCard';
-import PolicyGapCard from './components/PolicyGapCard';
 import AuditLogTable from './components/AuditLogTable';
 import QueryDetailModal from './components/QueryDetailModal';
 import TokenAccuracyExplainer from './components/TokenAccuracyExplainer';
@@ -28,11 +27,13 @@ import ConnectorHubPage from './components/connectors/ConnectorHubPage';
 import JiraTicketsPage from './components/tickets/JiraTicketsPage';
 import PolicyGapsPage from './components/analytics/PolicyGapsPage';
 import UserQuotaIndicator from './components/UserQuotaIndicator';
+import TestCompanionWidget from './components/TestCompanionWidget';
+import TenantSettingsPage from './components/settings/TenantSettingsPage';
 import { checkAndDispatchQuotaAlerts, getQuotaConfig, syncQuotaConfigFromServer, evaluateUserDailyQuota } from './services/quotaService';
 import { Bot, Loader2, Code2, Users, Bell, AlertTriangle, RotateCcw, X } from 'lucide-react';
 
 export default function App() {
-  const { isAuthenticated, user, isAdmin, isHR, canViewOrgAnalytics, isSuperAdmin, mustResetPassword, isLoading: isAuthLoading } = useAuth();
+  const { isAuthenticated, user, isAdmin, isHR, canViewOrgAnalytics, isSuperAdmin, mustResetPassword, isLoading: isAuthLoading, checkTenantBudget } = useAuth();
   const [activePage, setActivePage] = useState('analytics'); // 'analytics' | 'customers'
   const [isAdminPortalOpen, setIsAdminPortalOpen] = useState(false);
   const [proactiveAlertNotice, setProactiveAlertNotice] = useState('');
@@ -48,15 +49,30 @@ export default function App() {
   const [isTokenHelpOpen, setIsTokenHelpOpen] = useState(false);
 
   // Theme Management (Light / Dark)
-  const [theme, setTheme] = useState(() => {
+  const [themeMode, setThemeMode] = useState(() => {
     try {
       const saved = localStorage.getItem('tgh_hr_theme');
-      if (saved) return saved;
-      return window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+      if (saved === 'light' || saved === 'dark' || saved === 'system') return saved;
+      return 'light';
     } catch {
-      return 'dark';
+      return 'light';
     }
   });
+  const [systemPrefersDark, setSystemPrefersDark] = useState(() =>
+    typeof window !== 'undefined' && window.matchMedia
+      ? window.matchMedia('(prefers-color-scheme: dark)').matches
+      : false
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return undefined;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const handler = (e) => setSystemPrefersDark(e.matches);
+    mq.addEventListener?.('change', handler);
+    return () => mq.removeEventListener?.('change', handler);
+  }, []);
+
+  const theme = themeMode === 'system' ? (systemPrefersDark ? 'dark' : 'light') : themeMode;
 
   useEffect(() => {
     const root = document.documentElement;
@@ -66,12 +82,16 @@ export default function App() {
       root.classList.remove('dark');
     }
     try {
-      localStorage.setItem('tgh_hr_theme', theme);
+      localStorage.setItem('tgh_hr_theme', themeMode);
     } catch {}
-  }, [theme]);
+  }, [theme, themeMode]);
 
-  const toggleTheme = () => {
-    setTheme(prev => prev === 'dark' ? 'light' : 'dark');
+  const toggleTheme = (nextMode) => {
+    if (nextMode === 'light' || nextMode === 'dark' || nextMode === 'system') {
+      setThemeMode(nextMode);
+    } else {
+      setThemeMode((prev) => (prev === 'dark' ? 'light' : 'dark'));
+    }
   };
 
   const isFetchingLogsRef = React.useRef(false);
@@ -110,13 +130,36 @@ export default function App() {
 
       const scopedForAlerts = data.filter(matchesActiveTenant);
 
-      // Proactively check for daily message/token limit breaches & trigger Teams alerts
-      checkAndDispatchQuotaAlerts(scopedForAlerts).then((triggered) => {
-        if (triggered && triggered.length > 0) {
-          const names = triggered.map(t => t.name).join(', ');
-          setProactiveAlertNotice(`⚠️ Teams Alert Sent: ${names} exceeded daily limits today. Check Admin Portal.`);
-        }
-      }).catch(() => {});
+      // Daily quota Teams alerts now run 24/7 on the backend server (server.js)
+      // Check monthly AI budget (80% / 100% alerts + automatic fallback model at 100%)
+      if (isAdmin && typeof checkTenantBudget === 'function') {
+        const nowDate = new Date();
+        const mStart = new Date(nowDate.getFullYear(), nowDate.getMonth(), 1).getTime();
+        const monthly = scopedForAlerts.reduce(
+          (acc, r) => {
+            const ts = new Date(r.createdAt).getTime();
+            if (!Number.isNaN(ts) && ts >= mStart) {
+              acc.tokens += Number(r.totalTokens || 0);
+              acc.cost += Number(r.estimatedCostUsd ?? r.estimatedCost ?? 0);
+            }
+            return acc;
+          },
+          { tokens: 0, cost: 0 }
+        );
+        checkTenantBudget(activeTenantId, monthly.tokens, monthly.cost)
+          .then((bRes) => {
+            if (bRes?.triggered100) {
+              setProactiveAlertNotice(
+                `🚨 Monthly AI Budget 100% Reached (${bRes.maxPct}%): Switched to fallback model ${bRes.fallbackModel}.`
+              );
+            } else if (bRes?.triggered80) {
+              setProactiveAlertNotice(
+                `⚠️ Monthly AI Budget 80% Warning (${bRes.maxPct}% used).`
+              );
+            }
+          })
+          .catch(() => {});
+      }
 
       if (config.apiKey && config.baseUrl) {
         try {
@@ -802,12 +845,14 @@ export default function App() {
         }
         onSelectPage={setActivePage}
         theme={theme}
+        themeMode={themeMode}
         onToggleTheme={toggleTheme}
         logs={tenantScopedLogs}
       />
 
       {/* 2. Main Dashboard Content */}
-      <main className="relative z-10 flex-1 w-full max-w-[1850px] mx-auto px-4 sm:px-6 lg:px-10 xl:px-12 py-5 space-y-4 sm:space-y-5">
+      <main className="relative z-10 flex-1 w-full max-w-[1850px] mx-auto px-4 sm:px-6 lg:px-10 xl:px-12 py-5">
+        <div key={activePage} className="space-y-4 sm:space-y-5">
         {isSuperAdmin && activePage === 'customers' ? (
           <SuperAdminTenantsPage theme={theme} />
         ) : (isAdmin || isHR) && activePage === 'jira_tickets' ? (
@@ -827,6 +872,8 @@ export default function App() {
           <ConnectorHubPage mode="ai_vector" />
         ) : isAdmin && activePage === 'business_apps' ? (
           <ConnectorHubPage mode="business_apps" />
+        ) : isAdmin && activePage === 'settings' ? (
+          <TenantSettingsPage logs={tenantScopedLogs} />
         ) : (
           <>
         
@@ -988,15 +1035,6 @@ export default function App() {
           />
         </div>
 
-        {/* 5b. Policy Gap Dashboard (Top Unanswered Questions for HR & Admin) */}
-        {canViewOrgAnalytics && (
-          <PolicyGapCard
-            logs={filteredLogs}
-            periodLabel={periodLabel}
-            onSelectRow={setSelectedLog}
-          />
-        )}
-
         {/* 6. Query & Execution Audit Log Table */}
         <AuditLogTable 
           logs={filteredLogs} 
@@ -1012,6 +1050,7 @@ export default function App() {
         )}
           </>
         )}
+        </div>
 
       </main>
 
@@ -1043,6 +1082,8 @@ export default function App() {
           onClose={() => setIsTokenHelpOpen(false)}
         />
       )}
+
+      {(isAdmin || isHR) && <TestCompanionWidget />}
 
     </div>
   );
