@@ -476,10 +476,13 @@ function resolveCanonicalEmployee(rawName, rawEmail, directoryUsers = []) {
     if (!email && !fullName) return;
     if (email && seenEmails.has(email)) return;
     if (email) seenEmails.add(email);
+    const emailLocalTokens = email ? normalizeNameTokens(email.split('@')[0]) : [];
+    const nameTokens = normalizeNameTokens(fullName);
     candidates.push({
       email,
       fullName: fullName || email.split('@')[0],
-      tokens: normalizeNameTokens(fullName),
+      tokens: nameTokens,
+      emailTokens: emailLocalTokens,
     });
   });
 
@@ -497,11 +500,13 @@ function resolveCanonicalEmployee(rawName, rawEmail, directoryUsers = []) {
     let bestMatch = null;
     let bestScore = 0;
     for (const c of candidates) {
-      if (c.tokens.length < 2) continue;
-      const overlap = rawTokens.filter((t) => c.tokens.includes(t)).length;
-      const minLen = Math.min(rawTokens.length, c.tokens.length);
-      if (overlap >= 2 && overlap / minLen >= 0.65 && overlap > bestScore) {
-        bestScore = overlap;
+      const nameOverlap = c.tokens.length >= 2 ? rawTokens.filter((t) => c.tokens.includes(t)).length : 0;
+      const emailOverlap = c.emailTokens.length >= 2 ? rawTokens.filter((t) => c.emailTokens.includes(t)).length : 0;
+      const bestCandOverlap = Math.max(nameOverlap, emailOverlap);
+      const candLen = nameOverlap >= emailOverlap ? c.tokens.length : c.emailTokens.length;
+      const minLen = Math.min(rawTokens.length, candLen || 1);
+      if (bestCandOverlap >= 2 && bestCandOverlap / minLen >= 0.65 && bestCandOverlap > bestScore) {
+        bestScore = bestCandOverlap;
         bestMatch = c;
       }
     }
@@ -563,6 +568,8 @@ export function evaluateTodayQuotaUsage(logs = [], quotaConfig = getQuotaConfig(
           lastQueryTime: log.createdAt,
           rawTotalQueries: 0,
         };
+      } else if (email && email !== 'No email in log' && (!employeeUsage[empKey].email || employeeUsage[empKey].email === 'No email in log')) {
+        employeeUsage[empKey].email = email;
       }
 
       employeeUsage[empKey].rawTotalQueries++;
