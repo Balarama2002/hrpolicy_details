@@ -1351,20 +1351,29 @@ const quotaHandler = async (req, res) => {
     if (action === 'reset-user') {
       const empName = (req.body?.employeeName || req.query.user || '').trim();
       const empEmail = (req.body?.employeeEmail || req.query.email || '').trim().toLowerCase();
+      const rawType = String(req.body?.resetType || req.query.resetType || 'all').trim().toLowerCase();
+      const resetType = rawType === 'queries' ? 'queries' : rawType === 'tokens' ? 'tokens' : 'all';
       const resetKey = empEmail || empName.toLowerCase();
       if (resetKey) {
         if (empEmail && empName && resets[empName.toLowerCase()]) {
           delete resets[empName.toLowerCase()];
         }
+        const nowTs = Date.now();
+        const nowIso = new Date(nowTs).toISOString();
+        const existing = resets[resetKey] || {};
         resets[resetKey] = {
-          employeeName: empName,
-          employeeEmail: empEmail,
-          resetAt: new Date().toISOString(),
-          timestamp: Date.now(),
+          ...existing,
+          employeeName: empName || existing.employeeName || '',
+          employeeEmail: empEmail || existing.employeeEmail || '',
+          resetAt: nowIso,
+          ...(resetType === 'all' ? { timestamp: nowTs } : {}),
+          resetQueriesAt: resetType === 'queries' || resetType === 'all' ? nowTs : (existing.resetQueriesAt || existing.timestamp || 0),
+          resetTokensAt: resetType === 'tokens' || resetType === 'all' ? nowTs : (existing.resetTokensAt || existing.timestamp || 0),
         };
         await pool.query('UPDATE quota_settings SET resets_json = ? WHERE id = 1', [JSON.stringify(resets)]);
       }
-      return res.json({ success: true, message: `Quota for ${empName || empEmail} reset to 0 in database` });
+      const label = resetType === 'queries' ? 'query count' : resetType === 'tokens' ? 'token count' : 'quota';
+      return res.json({ success: true, message: `Daily ${label} for ${empName || empEmail} reset to 0 in database` });
     }
 
     if (action === 'reset-all') {
@@ -1432,19 +1441,29 @@ const quotaHandler = async (req, res) => {
         return false;
       };
 
-      // Find user-specific reset timestamp if any:
-      // 1. Exact email match (when both sides have email)
-      // 2. Exact full name match (works even when Teams bot only passes ?user=Name without ?email=)
-      // 3. Strong multi-word overlap (>= 2 distinct 3+ letter words) for inverted name orders, avoiding 1-word collisions
-      let empResetTime = 0;
-      const targetWords = targetName ? targetName.split(/\s+/).filter(w => w.length >= 3) : [];
+      // Resolve name from logs when only email is passed so resets match across email aliases
+      let resolvedTargetName = targetName;
+      if (!resolvedTargetName && targetEmail) {
+        const matchedLog = (logs || []).find((l) => {
+          const le = String(l.EMAIL || l.email || '').trim().toLowerCase();
+          return le && le === targetEmail && (l.NAME || l.name || l.EmployeeName);
+        });
+        if (matchedLog) {
+          resolvedTargetName = String(matchedLog.NAME || matchedLog.name || matchedLog.EmployeeName || '').trim().toLowerCase();
+        }
+      }
+
+      // Find user-specific reset timestamps (supports independent queries vs tokens resets)
+      let empQueriesResetTime = 0;
+      let empTokensResetTime = 0;
+      const targetWords = resolvedTargetName ? resolvedTargetName.split(/\s+/).filter(w => w.length >= 3) : [];
       for (const [key, resetObj] of Object.entries(resets || {})) {
         const k = key.toLowerCase();
         const rEmail = String(resetObj?.employeeEmail || resetObj?.email || '').trim().toLowerCase();
         const rName = String(resetObj?.employeeName || (k.includes('@') ? '' : k)).trim().toLowerCase();
 
         const isEmailMatch = Boolean(targetEmail && ((rEmail && rEmail === targetEmail) || k === targetEmail));
-        const isExactNameMatch = Boolean(targetName && rName && rName === targetName);
+        const isExactNameMatch = Boolean(resolvedTargetName && rName && rName === resolvedTargetName);
 
         let isMultiWordNameMatch = false;
         if (!isEmailMatch && !isExactNameMatch && targetWords.length >= 2 && rName) {
@@ -1455,9 +1474,12 @@ const quotaHandler = async (req, res) => {
           }
         }
 
-        if (isEmailMatch || ( (!targetEmail || !rEmail || rEmail === targetEmail) && (isExactNameMatch || isMultiWordNameMatch) )) {
-          const t = resetObj.timestamp || (resetObj.resetAt ? new Date(resetObj.resetAt).getTime() : 0);
-          if (t > empResetTime) empResetTime = t;
+        if (isEmailMatch || isExactNameMatch || isMultiWordNameMatch) {
+          const fallbackT = resetObj.timestamp || (!resetObj.resetQueriesAt && !resetObj.resetTokensAt && resetObj.resetAt ? new Date(resetObj.resetAt).getTime() : 0);
+          const qT = Number(resetObj.resetQueriesAt || fallbackT || 0);
+          const tT = Number(resetObj.resetTokensAt || fallbackT || 0);
+          if (qT > empQueriesResetTime) empQueriesResetTime = qT;
+          if (tT > empTokensResetTime) empTokensResetTime = tT;
         }
       }
       const globalResetTime = settings.global_reset_at ? new Date(settings.global_reset_at).getTime() : 0;
@@ -1472,13 +1494,16 @@ const quotaHandler = async (req, res) => {
           const logTime = log.createdAt ? new Date(log.createdAt).getTime() : Date.now();
           if (logTime >= todayStartTime) {
             if (globalResetTime && logTime <= globalResetTime) return;
-            if (empResetTime && logTime <= empResetTime) return;
 
-            todayQueries++;
-            const pt = Number(log.PROMPT_TOKENS || log.promptTokens || 0);
-            const ct = Number(log.COMPLETION_TOKENS || log.completionTokens || 0);
-            const tt = Number(log.TOTAL_TOKENS || log.totalTokens || (pt + ct));
-            todayTokens += tt;
+            if (!empQueriesResetTime || logTime > empQueriesResetTime) {
+              todayQueries++;
+            }
+            if (!empTokensResetTime || logTime > empTokensResetTime) {
+              const pt = Number(log.PROMPT_TOKENS || log.promptTokens || 0);
+              const ct = Number(log.COMPLETION_TOKENS || log.completionTokens || 0);
+              const tt = Number(log.TOTAL_TOKENS || log.totalTokens || (pt + ct));
+              todayTokens += tt;
+            }
           }
         }
       });

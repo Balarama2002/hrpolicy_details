@@ -122,25 +122,31 @@ function matchesResetRecord(resetKey, resetObj, candidateName = '', candidateEma
  * Admin action: Resets an employee's quota usage for today
  * Usage starts fresh from 0, and any alert cooldown is cleared.
  */
-export function resetEmployeeQuota(employeeName, employeeEmail = '') {
+export function resetEmployeeQuota(employeeName, employeeEmail = '', resetType = 'all') {
   try {
     const resets = getEmployeeQuotaResets();
     const cleanName = String(employeeName || '').trim();
     const cleanEmail = String(employeeEmail || '').trim().toLowerCase();
     const key = cleanEmail || cleanName.toLowerCase();
     const todayStr = new Date().toISOString().slice(0, 10);
-    const nowIso = new Date().toISOString();
+    const nowTs = Date.now();
+    const nowIso = new Date(nowTs).toISOString();
+    const mode = resetType === 'queries' ? 'queries' : resetType === 'tokens' ? 'tokens' : 'all';
 
     // Remove any legacy name-keyed entry for the same user so we don't leave stale keys
     if (cleanEmail && cleanName && resets[cleanName.toLowerCase()]) {
       delete resets[cleanName.toLowerCase()];
     }
 
+    const existing = resets[key] || {};
     resets[key] = {
+      ...existing,
       employeeName: cleanName,
       employeeEmail: cleanEmail,
       resetAt: nowIso,
-      resetTimestamp: Date.now(),
+      ...(mode === 'all' ? { resetTimestamp: nowTs } : {}),
+      resetQueriesAt: mode === 'queries' || mode === 'all' ? nowTs : (existing.resetQueriesAt || existing.resetTimestamp || 0),
+      resetTokensAt: mode === 'tokens' || mode === 'all' ? nowTs : (existing.resetTokensAt || existing.resetTimestamp || 0),
       dateStr: todayStr,
     };
     localStorage.setItem(QUOTA_RESETS_KEY, JSON.stringify(resets));
@@ -154,25 +160,26 @@ export function resetEmployeeQuota(employeeName, employeeEmail = '') {
     delete cache[`${nameKey}_${todayStr}`];
     localStorage.setItem(QUOTA_SENT_CACHE_KEY, JSON.stringify(cache));
 
+    const label = mode === 'queries' ? 'Queries' : mode === 'tokens' ? 'Tokens' : 'Quota';
     recordAlertHistory({
       id: 'reset_' + Date.now(),
       event: 'QUOTA_RESET',
       employeeName: cleanName,
       employeeEmail: cleanEmail,
-      summary: `Admin manually reset daily quota for ${cleanName}${cleanEmail ? ` (${cleanEmail})` : ''}. Usage counter reset to 0.`,
+      summary: `Admin manually reset daily ${label.toLowerCase()} for ${cleanName}${cleanEmail ? ` (${cleanEmail})` : ''} to 0.`,
       timestamp: nowIso,
-      status: 'Quota Reset by Admin',
+      status: `${label} Reset by Admin`,
       success: true,
     });
 
     if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('quota_reset_updated', { detail: { employeeName: cleanName, employeeEmail: cleanEmail, nowIso } }));
+      window.dispatchEvent(new CustomEvent('quota_reset_updated', { detail: { employeeName: cleanName, employeeEmail: cleanEmail, resetType: mode, nowIso } }));
     }
 
     return fetch('/api/quota.php?action=reset-user', {
       method: 'POST',
       headers: getQuotaAuthHeaders(),
-      body: JSON.stringify({ employeeName: cleanName, employeeEmail: cleanEmail }),
+      body: JSON.stringify({ employeeName: cleanName, employeeEmail: cleanEmail, resetType: mode }),
     }).catch(() => {});
   } catch (e) {
     console.error('Failed to reset quota for employee:', e);
@@ -563,21 +570,28 @@ export function evaluateTodayQuotaUsage(logs = [], quotaConfig = getQuotaConfig(
       // Check global admin reset: ignore logs that occurred prior to global reset
       if (globalResetTime && logTime <= globalResetTime) return;
 
-      // Check per-employee admin reset using strict matching (email or exact full name)
-      let empResetTime = 0;
+      // Check per-employee admin reset (supports independent queries vs tokens resets)
+      let empQueriesResetTime = 0;
+      let empTokensResetTime = 0;
       for (const [key, resetObj] of Object.entries(resets || {})) {
         if (matchesResetRecord(key, resetObj, name, email) || matchesResetRecord(key, resetObj, rawName, rawEmail)) {
-          const t = resetObj?.resetTimestamp || (resetObj?.resetAt ? new Date(resetObj.resetAt).getTime() : 0);
-          if (t > empResetTime) empResetTime = t;
+          const fallbackT = resetObj?.resetTimestamp || (!resetObj?.resetQueriesAt && !resetObj?.resetTokensAt && resetObj?.resetAt ? new Date(resetObj.resetAt).getTime() : 0);
+          const qT = Number(resetObj?.resetQueriesAt || fallbackT || 0);
+          const tT = Number(resetObj?.resetTokensAt || fallbackT || 0);
+          if (qT > empQueriesResetTime) empQueriesResetTime = qT;
+          if (tT > empTokensResetTime) empTokensResetTime = tT;
         }
       }
-      if (empResetTime && logTime <= empResetTime) return;
 
-      employeeUsage[empKey].todayQueries++;
-      const rowTokens = log.totalTokens || ((log.promptTokens || 0) + (log.completionTokens || 0)) || 0;
-      employeeUsage[empKey].todayTokens += rowTokens;
-      employeeUsage[empKey].promptTokens += (log.promptTokens || 0);
-      employeeUsage[empKey].completionTokens += (log.completionTokens || 0);
+      if (!empQueriesResetTime || logTime > empQueriesResetTime) {
+        employeeUsage[empKey].todayQueries++;
+      }
+      if (!empTokensResetTime || logTime > empTokensResetTime) {
+        const rowTokens = log.totalTokens || ((log.promptTokens || 0) + (log.completionTokens || 0)) || 0;
+        employeeUsage[empKey].todayTokens += rowTokens;
+        employeeUsage[empKey].promptTokens += (log.promptTokens || 0);
+        employeeUsage[empKey].completionTokens += (log.completionTokens || 0);
+      }
     }
   });
 
@@ -707,16 +721,23 @@ export function evaluateUserDailyQuota(user, logs = [], quotaConfig = getQuotaCo
   const globalResetAt = typeof localStorage !== 'undefined' ? localStorage.getItem('tgh_global_quota_reset_at') : null;
   const globalResetTime = globalResetAt ? new Date(globalResetAt).getTime() : 0;
 
-  // Find user's admin reset record if any (strict match so other users are never affected)
-  let empResetTime = 0;
+  // Find user's admin reset record if any (supports independent queries vs tokens resets)
+  let empQueriesResetTime = 0;
+  let empTokensResetTime = 0;
   let userResetRecord = null;
   const userName = user.full_name || user.user_metadata?.full_name || user.name || '';
   const userEmail = user.email || '';
   for (const [key, resetObj] of Object.entries(resets || {})) {
     if (matchesResetRecord(key, resetObj, userName, userEmail)) {
-      const t = resetObj?.resetTimestamp || (resetObj?.resetAt ? new Date(resetObj.resetAt).getTime() : 0);
-      if (t > empResetTime) {
-        empResetTime = t;
+      const fallbackT = resetObj?.resetTimestamp || (!resetObj?.resetQueriesAt && !resetObj?.resetTokensAt && resetObj?.resetAt ? new Date(resetObj.resetAt).getTime() : 0);
+      const qT = Number(resetObj?.resetQueriesAt || fallbackT || 0);
+      const tT = Number(resetObj?.resetTokensAt || fallbackT || 0);
+      if (qT > empQueriesResetTime) {
+        empQueriesResetTime = qT;
+        userResetRecord = resetObj;
+      }
+      if (tT > empTokensResetTime) {
+        empTokensResetTime = tT;
         userResetRecord = resetObj;
       }
     }
@@ -748,15 +769,18 @@ export function evaluateUserDailyQuota(user, logs = [], quotaConfig = getQuotaCo
         rawTotalQueries++;
         const logTime = d.getTime();
 
-        // Admin resets: ignore queries prior to reset
+        // Admin resets: ignore queries/tokens prior to their respective reset timestamps
         if (globalResetTime && logTime <= globalResetTime) return;
-        if (empResetTime && logTime <= empResetTime) return;
 
-        todayQueries++;
-        const rowTokens = log.totalTokens || ((log.promptTokens || 0) + (log.completionTokens || 0)) || 0;
-        todayTokens += rowTokens;
-        promptTokens += (log.promptTokens || 0);
-        completionTokens += (log.completionTokens || 0);
+        if (!empQueriesResetTime || logTime > empQueriesResetTime) {
+          todayQueries++;
+        }
+        if (!empTokensResetTime || logTime > empTokensResetTime) {
+          const rowTokens = log.totalTokens || ((log.promptTokens || 0) + (log.completionTokens || 0)) || 0;
+          todayTokens += rowTokens;
+          promptTokens += (log.promptTokens || 0);
+          completionTokens += (log.completionTokens || 0);
+        }
       }
     }
   });

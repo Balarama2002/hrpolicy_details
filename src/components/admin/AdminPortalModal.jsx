@@ -449,15 +449,16 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
     }
   };
 
-  const handleResetUserQuota = async (emp) => {
+  const handleResetUserQuota = async (emp, resetType = 'all') => {
     const empName = typeof emp === 'string' ? emp : emp?.name;
     const empEmail = typeof emp === 'string' ? '' : (emp?.email || '');
     if (!empName) return;
 
-    await resetEmployeeQuota(empName, empEmail);
+    await resetEmployeeQuota(empName, empEmail, resetType);
     setQuotaVersion(v => v + 1);
     setAlertHistory(getAlertHistory());
 
+    const label = resetType === 'queries' ? 'Queries' : resetType === 'tokens' ? 'Tokens' : 'Quota';
     try {
       await dispatchTeamsQuotaResetNotification({
         employeeName: empName,
@@ -469,9 +470,9 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
         dateStr: emp?.dateStr || new Date().toISOString().slice(0, 10),
       }, quotaConfig.teamsWebhookUrl);
 
-      setSuccessMessage(`✓ Quota for ${empName} reset to 0 and Teams notification sent to ${empEmail || empName}.`);
+      setSuccessMessage(`✓ ${label} for ${empName} reset to 0 and Teams notification sent to ${empEmail || empName}.`);
     } catch (err) {
-      setSuccessMessage(`✓ Quota for ${empName} reset to 0 (Teams notification failed: ${err.message}).`);
+      setSuccessMessage(`✓ ${label} for ${empName} reset to 0 (Teams notification failed: ${err.message}).`);
     } finally {
       setAlertHistory(getAlertHistory());
     }
@@ -1637,15 +1638,35 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
 
                             {/* Actions: Reset Quota + Notify Teams */}
                             <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                              <div className="flex items-center justify-end gap-2">
+                              <div className="flex items-center justify-end gap-1.5">
                                 <button
                                   type="button"
-                                  onClick={() => handleResetUserQuota(emp)}
-                                  className="px-2.5 py-1 rounded-lg text-xs font-medium text-slate-600 hover:text-amber-600 dark:text-slate-400 dark:hover:text-amber-400 hover:bg-amber-500/10 transition-colors inline-flex items-center gap-1 cursor-pointer"
-                                  title={`Reset usage for ${emp.name} to 0`}
+                                  onClick={() => handleResetUserQuota(emp, 'queries')}
+                                  className="px-2 py-1 rounded-lg text-[11px] font-medium text-slate-600 hover:text-indigo-600 dark:text-slate-400 dark:hover:text-indigo-400 hover:bg-indigo-500/10 transition-colors inline-flex items-center gap-1 cursor-pointer"
+                                  title={`Reset only daily question count for ${emp.name} to 0`}
                                 >
                                   <RotateCcw className="w-3 h-3" />
-                                  <span>Reset</span>
+                                  <span>Queries</span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() => handleResetUserQuota(emp, 'tokens')}
+                                  className="px-2 py-1 rounded-lg text-[11px] font-medium text-slate-600 hover:text-emerald-600 dark:text-slate-400 dark:hover:text-emerald-400 hover:bg-emerald-500/10 transition-colors inline-flex items-center gap-1 cursor-pointer"
+                                  title={`Reset only daily token count for ${emp.name} to 0`}
+                                >
+                                  <RotateCcw className="w-3 h-3" />
+                                  <span>Tokens</span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() => handleResetUserQuota(emp, 'all')}
+                                  className="px-2 py-1 rounded-lg text-[11px] font-medium text-slate-600 hover:text-amber-600 dark:text-slate-400 dark:hover:text-amber-400 hover:bg-amber-500/10 transition-colors inline-flex items-center gap-1 cursor-pointer"
+                                  title={`Reset both queries and tokens for ${emp.name} to 0`}
+                                >
+                                  <RotateCcw className="w-3 h-3" />
+                                  <span>All</span>
                                 </button>
 
                                 <button
