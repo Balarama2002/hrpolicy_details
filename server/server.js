@@ -346,6 +346,9 @@ async function initDatabase() {
         VALUES (1, 5, 25000, 6, 'https://n8n.srv1901759.hstgr.cloud/webhook/quota-alert', '{}')
         ON DUPLICATE KEY UPDATE \`daily_message_limit\` = VALUES(\`daily_message_limit\`);
       `);
+      try {
+        await connection.query('ALTER TABLE `quota_settings` ADD COLUMN `alerts_sent_json` LONGTEXT NULL');
+      } catch (e) {}
       console.log('[DB] Table `quota_settings` verified and ready.');
 
       // Optional initial admin provisioning via environment variables only (never hardcoded)
@@ -1267,8 +1270,203 @@ function hasValidServiceBasicAuth(req) {
 }
 
 // -----------------------------------------------------------------------------
-// QUOTA CONTROLLER (Pre-Flight Gate for n8n & Admin Portal)
+// QUOTA CONTROLLER & SERVER-SIDE ALERT SWEEP (Pre-Flight Gate for n8n & Admin)
 // -----------------------------------------------------------------------------
+function getIstTodayBounds() {
+  try {
+    const formatter = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
+    const todayDateStr = formatter.format(new Date());
+    return {
+      todayDateStr,
+      todayStartTime: new Date(`${todayDateStr}T00:00:00+05:30`).getTime(),
+    };
+  } catch (e) {
+    const fallback = new Date();
+    fallback.setHours(0, 0, 0, 0);
+    return {
+      todayDateStr: fallback.toISOString().slice(0, 10),
+      todayStartTime: fallback.getTime(),
+    };
+  }
+}
+
+async function fetchAnalyticsLogs() {
+  try {
+    const feedUrl = process.env.N8N_WEBHOOK_URL || 'https://n8n.srv1901759.hstgr.cloud/webhook/hr-agent-analytics-live';
+    const basicAuth = getN8nWebhookBasicAuthHeader();
+    const feedHeaders = { Accept: 'application/json' };
+    if (basicAuth) feedHeaders.Authorization = basicAuth;
+    const feedRes = await fetch(feedUrl, { headers: feedHeaders });
+    if (!feedRes.ok) {
+      console.warn(`[Quota Check] Analytics feed returned HTTP ${feedRes.status}`);
+      return null;
+    }
+    const data = await feedRes.json();
+    return Array.isArray(data) ? data : [];
+  } catch (e) {
+    console.warn('[Quota Check] Failed to fetch analytics feed:', e.message);
+    return null;
+  }
+}
+
+const inFlightServerQuotaAlerts = new Set();
+
+async function dispatchServerQuotaAlertIfNeeded(empUsage, settings) {
+  if (!empUsage || !empUsage.isExceeded || !pool) return false;
+
+  const intervalHours = Number(settings.alert_interval_hours) || 6;
+  const cooldownMs = intervalHours * 60 * 60 * 1000;
+  const alertKey = (empUsage.email || empUsage.name || 'unknown').trim().toLowerCase();
+  const lockKey = `${alertKey}_${empUsage.dateStr}`;
+  if (inFlightServerQuotaAlerts.has(lockKey)) return false;
+
+  inFlightServerQuotaAlerts.add(lockKey);
+  try {
+    let alertsSent = {};
+    try {
+      alertsSent = JSON.parse(settings.alerts_sent_json || '{}') || {};
+    } catch {
+      alertsSent = {};
+    }
+
+    const lastSentAt = Number(alertsSent[alertKey] || 0);
+    if (lastSentAt && Date.now() - lastSentAt < cooldownMs) {
+      return false;
+    }
+
+    alertsSent[alertKey] = Date.now();
+    await pool.query('UPDATE quota_settings SET alerts_sent_json = ? WHERE id = 1', [JSON.stringify(alertsSent)]);
+    settings.alerts_sent_json = JSON.stringify(alertsSent);
+
+    const targetUrl = String(settings.teams_webhook_url || '').trim() || 'https://n8n.srv1901759.hstgr.cloud/webhook/quota-alert';
+    const basicAuth = getN8nWebhookBasicAuthHeader();
+    const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
+    if (basicAuth) headers.Authorization = basicAuth;
+
+    const payload = {
+      event: 'QUOTA_EXCEEDED',
+      alertType: 'DAILY_LIMIT_BREACH',
+      severity: 'WARNING',
+      employeeName: empUsage.name,
+      employeeEmail: empUsage.email,
+      department: 'Engineering & IT',
+      todayQueries: empUsage.todayQueries,
+      queryLimit: empUsage.queryLimit,
+      queryPercentage: empUsage.queryPercentage,
+      todayTokens: empUsage.todayTokens,
+      tokenLimit: empUsage.tokenLimit,
+      tokenPercentage: empUsage.tokenPercentage,
+      exceededMetric: empUsage.exceededMetric,
+      date: empUsage.dateStr,
+      timestamp: new Date().toISOString(),
+      channel: 'Microsoft Teams',
+      summary: `⚠️ Quota Alert: ${empUsage.name} exceeded daily allowance: ${empUsage.todayQueries}/${empUsage.queryLimit} queries, ${empUsage.todayTokens.toLocaleString()}/${empUsage.tokenLimit.toLocaleString()} tokens.`,
+    };
+
+    const res = await fetch(targetUrl, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    });
+    console.log(`[Quota Alert] Server dispatched Teams alert for ${empUsage.name} (${empUsage.exceededMetric}) -> HTTP ${res.status}`);
+    return res.ok;
+  } catch (err) {
+    console.error(`[Quota Alert] Server dispatch failed for ${empUsage.name}:`, err.message);
+    return false;
+  } finally {
+    inFlightServerQuotaAlerts.delete(lockKey);
+  }
+}
+
+async function runServerQuotaAlertSweep() {
+  if (!pool) return;
+  try {
+    const [rows] = await pool.query('SELECT * FROM quota_settings WHERE id = 1 LIMIT 1');
+    const settings = rows[0];
+    if (!settings) return;
+
+    const logs = await fetchAnalyticsLogs();
+    if (!logs || logs.length === 0) return;
+
+    const resets = JSON.parse(settings.resets_json || '{}');
+    const msgLimit = Number(settings.daily_message_limit) || 5;
+    const tknLimit = Number(settings.daily_token_limit) || 25000;
+    const globalResetTime = settings.global_reset_at ? new Date(settings.global_reset_at).getTime() : 0;
+    const { todayDateStr, todayStartTime } = getIstTodayBounds();
+
+    const byEmployee = new Map();
+    for (const log of logs) {
+      const logTime = log.createdAt ? new Date(log.createdAt).getTime() : 0;
+      if (!logTime || logTime < todayStartTime) continue;
+      if (globalResetTime && logTime <= globalResetTime) continue;
+
+      const rawName = String(log.NAME || log.name || log.EmployeeName || '').trim();
+      const rawEmail = String(log.EMAIL || log.email || '').trim();
+      const key = (rawEmail || rawName).toLowerCase();
+      if (!key) continue;
+
+      let empResetTime = 0;
+      for (const [rKey, resetObj] of Object.entries(resets || {})) {
+        const k = rKey.toLowerCase();
+        const rName = String(resetObj?.employeeName || '').trim().toLowerCase();
+        const rEmail = String(resetObj?.email || '').trim().toLowerCase();
+        if ((rawEmail && ((rEmail && rEmail === rawEmail.toLowerCase()) || k === rawEmail.toLowerCase())) ||
+            (rawName && (k === rawName.toLowerCase() || (rName && rName === rawName.toLowerCase())))) {
+          const t = resetObj.timestamp || (resetObj.resetAt ? new Date(resetObj.resetAt).getTime() : 0);
+          if (t > empResetTime) empResetTime = t;
+        }
+      }
+      if (empResetTime && logTime <= empResetTime) continue;
+
+      const entry = byEmployee.get(key) || {
+        name: rawName || rawEmail,
+        email: rawEmail,
+        todayQueries: 0,
+        todayTokens: 0,
+      };
+      if (!entry.name && rawName) entry.name = rawName;
+      if (!entry.email && rawEmail) entry.email = rawEmail;
+
+      entry.todayQueries += 1;
+      const pt = Number(log.PROMPT_TOKENS || log.promptTokens || 0);
+      const ct = Number(log.COMPLETION_TOKENS || log.completionTokens || 0);
+      const tt = Number(log.TOTAL_TOKENS || log.totalTokens || (pt + ct));
+      entry.todayTokens += tt;
+      byEmployee.set(key, entry);
+    }
+
+    for (const emp of byEmployee.values()) {
+      const queryExceeded = msgLimit > 0 && emp.todayQueries >= msgLimit;
+      const tokenExceeded = tknLimit > 0 && emp.todayTokens >= tknLimit;
+      if (!queryExceeded && !tokenExceeded) continue;
+
+      await dispatchServerQuotaAlertIfNeeded(
+        {
+          name: emp.name,
+          email: emp.email,
+          todayQueries: emp.todayQueries,
+          queryLimit: msgLimit,
+          queryPercentage: msgLimit > 0 ? Math.round((emp.todayQueries / msgLimit) * 100) : 0,
+          todayTokens: emp.todayTokens,
+          tokenLimit: tknLimit,
+          tokenPercentage: tknLimit > 0 ? Math.round((emp.todayTokens / tknLimit) * 100) : 0,
+          exceededMetric: queryExceeded && tokenExceeded ? 'both' : queryExceeded ? 'queries' : 'tokens',
+          isExceeded: true,
+          dateStr: todayDateStr,
+        },
+        settings
+      );
+    }
+  } catch (err) {
+    console.error('[Quota Alert Sweep] Error:', err.message);
+  }
+}
+
 const quotaHandler = async (req, res) => {
   const action = req.query.action || req.body?.action || 'check';
 
@@ -1394,36 +1592,21 @@ const quotaHandler = async (req, res) => {
       }
 
       // Fetch live audit logs from n8n webhook (with Basic Auth header when configured)
-      let logs = [];
-      try {
-        const feedUrl = process.env.N8N_WEBHOOK_URL || 'https://n8n.srv1901759.hstgr.cloud/webhook/hr-agent-analytics-live';
-        const basicAuth = getN8nWebhookBasicAuthHeader();
-        const feedHeaders = { Accept: 'application/json' };
-        if (basicAuth) feedHeaders.Authorization = basicAuth;
-        const feedRes = await fetch(feedUrl, { headers: feedHeaders });
-        if (feedRes.ok) {
-          logs = await feedRes.json();
-        } else {
-          console.warn(`[Quota Check] Analytics feed returned HTTP ${feedRes.status}`);
-        }
-      } catch (e) {
-        console.warn('[Quota Check] Failed to fetch analytics feed:', e.message);
+      const logs = await fetchAnalyticsLogs();
+      if (logs === null) {
+        return res.status(502).json({
+          allowed: false,
+          status: 'FEED_UNAVAILABLE',
+          error: 'Unable to verify usage logs from analytics feed',
+          replyMessage: '⚠️ Unable to verify your daily usage right now. Please try again in a moment.',
+        });
       }
 
       const targetName = userParam.toLowerCase();
       const targetEmail = emailParam.toLowerCase();
 
       // Compute today's start in IST (Asia/Kolkata, UTC+5:30) to exactly match India business hours and browser UI
-      let todayStartTime = 0;
-      try {
-        const formatter = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' });
-        const todayDateStr = formatter.format(new Date());
-        todayStartTime = new Date(`${todayDateStr}T00:00:00+05:30`).getTime();
-      } catch (e) {
-        const fallback = new Date();
-        fallback.setHours(0, 0, 0, 0);
-        todayStartTime = fallback.getTime();
-      }
+      const { todayDateStr, todayStartTime } = getIstTodayBounds();
 
       let todayQueries = 0;
       let todayTokens = 0;
@@ -1518,6 +1701,23 @@ const quotaHandler = async (req, res) => {
       const isNearLimit = !isExceeded && (queryPct >= 85 || tokenPct >= 85);
 
       if (isExceeded) {
+        dispatchServerQuotaAlertIfNeeded(
+          {
+            name: userParam || emailParam,
+            email: emailParam || '',
+            todayQueries,
+            queryLimit: msgLimit,
+            queryPercentage: queryPct,
+            todayTokens,
+            tokenLimit: tknLimit,
+            tokenPercentage: tokenPct,
+            exceededMetric: queriesExceeded && tokensExceeded ? 'both' : queriesExceeded ? 'queries' : 'tokens',
+            isExceeded: true,
+            dateStr: todayDateStr,
+          },
+          settings
+        ).catch(() => {});
+
         const limitDesc = queriesExceeded ? `${todayQueries}/${msgLimit} questions` : `${todayTokens.toLocaleString()} / ${tknLimit.toLocaleString()} tokens`;
         return res.json({
           allowed: false,
@@ -1730,4 +1930,7 @@ app.use((req, res) => {
 app.listen(PORT, '0.0.0.0', async () => {
   console.log(`[App] TGH HR Agent Analytics server running on port ${PORT}`);
   await initDatabase();
+  // Run server-side quota alert sweep every 2 minutes so Teams alerts fire 24/7 even when no browser UI is open
+  setTimeout(() => runServerQuotaAlertSweep().catch(() => {}), 30 * 1000);
+  setInterval(() => runServerQuotaAlertSweep().catch(() => {}), 2 * 60 * 1000);
 });

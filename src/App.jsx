@@ -87,15 +87,7 @@ export default function App() {
         setQuotaTick(t => t + 1);
       } catch {}
 
-      // Proactively check for daily message/token limit breaches & trigger Teams alerts (admin only)
-      if (isAdmin) {
-        checkAndDispatchQuotaAlerts(data).then((triggered) => {
-          if (triggered && triggered.length > 0) {
-            const names = triggered.map(t => t.name).join(', ');
-            setProactiveAlertNotice(`⚠️ Teams Alert Sent: ${names} exceeded daily limits today. Check Admin Portal.`);
-          }
-        }).catch(() => {});
-      }
+      // Daily quota Teams alerts now run 24/7 on the backend server (server.js)
 
       if (isAdmin) {
         const combined = [];
