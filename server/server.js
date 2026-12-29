@@ -1485,10 +1485,11 @@ const quotaHandler = async (req, res) => {
       const globalResetTime = settings.global_reset_at ? new Date(settings.global_reset_at).getTime() : 0;
 
       (logs || []).forEach(log => {
-        const logName = String(log.NAME || log.name || log.EmployeeName || '').toLowerCase();
-        const logEmail = String(log.EMAIL || log.email || '').toLowerCase();
-        const matches = (targetName && checkFuzzyMatch(targetName, logName)) ||
-                        (targetEmail && (logEmail === targetEmail || logEmail.includes(targetEmail) || targetEmail.includes(logEmail)));
+        const logName = String(log.NAME || log.name || log.EmployeeName || '').trim().toLowerCase();
+        const logEmail = String(log.EMAIL || log.email || '').trim().toLowerCase();
+        const matches = targetEmail
+          ? Boolean((logEmail && logEmail === targetEmail) || (!logEmail && resolvedTargetName && logName && logName === resolvedTargetName))
+          : Boolean(targetName && checkFuzzyMatch(targetName, logName));
 
         if (matches) {
           const logTime = log.createdAt ? new Date(log.createdAt).getTime() : Date.now();
