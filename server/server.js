@@ -351,6 +351,21 @@ async function initDatabase() {
       } catch (e) {}
       console.log('[DB] Table `quota_settings` verified and ready.');
 
+      // Ensure `employee_daily_usage` table exists for direct MySQL-backed usage & quota tracking
+      await connection.query(`
+        CREATE TABLE IF NOT EXISTS \`employee_daily_usage\` (
+          \`id\` INT AUTO_INCREMENT PRIMARY KEY,
+          \`usage_date\` VARCHAR(10) NOT NULL,
+          \`email\` VARCHAR(255) NOT NULL,
+          \`employee_name\` VARCHAR(255) NULL,
+          \`queries_used\` INT NOT NULL DEFAULT 0,
+          \`tokens_used\` INT NOT NULL DEFAULT 0,
+          \`updated_at\` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          UNIQUE KEY \`uniq_date_email\` (\`usage_date\`, \`email\`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      `);
+      console.log('[DB] Table `employee_daily_usage` verified and ready.');
+
       // Optional initial admin provisioning via environment variables only (never hardcoded)
       const [countRows] = await connection.query('SELECT COUNT(*) as total FROM user_information');
       const initialAdminEmail = String(process.env.INITIAL_ADMIN_EMAIL || '').trim().toLowerCase();
@@ -1569,6 +1584,16 @@ const quotaHandler = async (req, res) => {
           resetTokensAt: resetType === 'tokens' || resetType === 'all' ? nowTs : (existing.resetTokensAt || existing.timestamp || 0),
         };
         await pool.query('UPDATE quota_settings SET resets_json = ? WHERE id = 1', [JSON.stringify(resets)]);
+        const { todayDateStr } = getIstTodayBounds();
+        if (empEmail) {
+          if (resetType === 'queries') {
+            await pool.query('UPDATE employee_daily_usage SET queries_used = 0 WHERE usage_date = ? AND LOWER(email) = ?', [todayDateStr, empEmail]);
+          } else if (resetType === 'tokens') {
+            await pool.query('UPDATE employee_daily_usage SET tokens_used = 0 WHERE usage_date = ? AND LOWER(email) = ?', [todayDateStr, empEmail]);
+          } else {
+            await pool.query('UPDATE employee_daily_usage SET queries_used = 0, tokens_used = 0 WHERE usage_date = ? AND LOWER(email) = ?', [todayDateStr, empEmail]);
+          }
+        }
       }
       const label = resetType === 'queries' ? 'query count' : resetType === 'tokens' ? 'token count' : 'quota';
       return res.json({ success: true, message: `Daily ${label} for ${empName || empEmail} reset to 0 in database` });
@@ -1576,8 +1601,159 @@ const quotaHandler = async (req, res) => {
 
     if (action === 'reset-all') {
       const now = new Date().toISOString();
+      const { todayDateStr } = getIstTodayBounds();
       await pool.query('UPDATE quota_settings SET resets_json = "{}", global_reset_at = ? WHERE id = 1', [now]);
+      await pool.query('DELETE FROM employee_daily_usage WHERE usage_date = ?', [todayDateStr]);
       return res.json({ success: true, message: 'All quotas reset to 0 in database' });
+    }
+
+    // Record per-query usage directly into MySQL (`employee_daily_usage`)
+    if (action === 'record-usage') {
+      if (!hasValidServiceBasicAuth(req)) {
+        const sessionUser = await requireActiveSession(req, res);
+        if (!sessionUser) return;
+      }
+
+      const rawEmail = String(req.body?.email || req.query.email || '').trim().toLowerCase();
+      const rawName = String(req.body?.name || req.body?.employeeName || req.query.user || '').trim();
+      const identifier = rawEmail || rawName.toLowerCase();
+      if (!identifier) {
+        return res.status(400).json({ success: false, error: 'email or user is required' });
+      }
+
+      const queriesDelta = Math.max(0, Number(req.body?.queries ?? req.query.queries ?? 1) || 0);
+      const tokensDelta = Math.max(0, Number(req.body?.tokens ?? req.body?.totalTokens ?? req.query.tokens ?? 0) || 0);
+      const { todayDateStr } = getIstTodayBounds();
+
+      await pool.query(
+        `INSERT INTO employee_daily_usage (usage_date, email, employee_name, queries_used, tokens_used)
+         VALUES (?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+           queries_used = queries_used + VALUES(queries_used),
+           tokens_used = tokens_used + VALUES(tokens_used),
+           employee_name = COALESCE(NULLIF(VALUES(employee_name), ''), employee_name)`,
+        [todayDateStr, identifier, rawName || null, queriesDelta, tokensDelta]
+      );
+
+      const [usageRows] = await pool.query(
+        'SELECT email, employee_name, queries_used, tokens_used FROM employee_daily_usage WHERE usage_date = ? AND email = ? LIMIT 1',
+        [todayDateStr, identifier]
+      );
+      const row = usageRows[0] || { email: identifier, employee_name: rawName, queries_used: queriesDelta, tokens_used: tokensDelta };
+      const todayQueries = Number(row.queries_used || 0);
+      const todayTokens = Number(row.tokens_used || 0);
+      const queriesExceeded = msgLimit > 0 && todayQueries >= msgLimit;
+      const tokensExceeded = tknLimit > 0 && todayTokens >= tknLimit;
+      const isExceeded = queriesExceeded || tokensExceeded;
+      const queryPct = msgLimit > 0 ? Math.round((todayQueries / msgLimit) * 100) : 0;
+      const tokenPct = tknLimit > 0 ? Math.round((todayTokens / tknLimit) * 100) : 0;
+
+      if (isExceeded) {
+        dispatchServerQuotaAlertIfNeeded(
+          {
+            name: row.employee_name || rawName || identifier,
+            email: row.email || identifier,
+            todayQueries,
+            queryLimit: msgLimit,
+            queryPercentage: queryPct,
+            todayTokens,
+            tokenLimit: tknLimit,
+            tokenPercentage: tokenPct,
+            exceededMetric: queriesExceeded && tokensExceeded ? 'both' : queriesExceeded ? 'queries' : 'tokens',
+            isExceeded: true,
+            dateStr: todayDateStr,
+          },
+          settings
+        ).catch(() => {});
+      }
+
+      return res.json({
+        success: true,
+        usageDate: todayDateStr,
+        email: row.email,
+        employeeName: row.employee_name || rawName || identifier,
+        todayQueries,
+        todayTokens,
+        dailyMessageLimit: msgLimit,
+        dailyTokenLimit: tknLimit,
+        isExceeded,
+      });
+    }
+
+    // Return all users' today usage & quota status directly from MySQL (no n8n audit log call)
+    if (action === 'all-usage') {
+      if (!hasValidServiceBasicAuth(req)) {
+        const sessionUser = await requireActiveSession(req, res);
+        if (!sessionUser) return;
+      }
+
+      const { todayDateStr } = getIstTodayBounds();
+      const [userRows] = await pool.query(
+        'SELECT email, full_name, department, role FROM user_information ORDER BY full_name ASC, email ASC'
+      );
+      const [usageRows] = await pool.query(
+        'SELECT email, employee_name, queries_used, tokens_used, updated_at FROM employee_daily_usage WHERE usage_date = ?',
+        [todayDateStr]
+      );
+
+      const usageMap = new Map();
+      for (const u of usageRows) {
+        usageMap.set(String(u.email || '').trim().toLowerCase(), u);
+      }
+
+      const seenEmails = new Set();
+      const users = [];
+
+      const buildEntry = (email, name, department, role, usage) => {
+        const todayQueries = Number(usage?.queries_used || 0);
+        const todayTokens = Number(usage?.tokens_used || 0);
+        const queriesExceeded = msgLimit > 0 && todayQueries >= msgLimit;
+        const tokensExceeded = tknLimit > 0 && todayTokens >= tknLimit;
+        const isExceeded = queriesExceeded || tokensExceeded;
+        const queryPercentage = msgLimit > 0 ? Math.round((todayQueries / msgLimit) * 100) : 0;
+        const tokenPercentage = tknLimit > 0 ? Math.round((todayTokens / tknLimit) * 100) : 0;
+        const isNearLimit = !isExceeded && (queryPercentage >= 85 || tokenPercentage >= 85);
+        return {
+          email,
+          name: name || usage?.employee_name || email,
+          department: department || '',
+          role: role || 'employee',
+          todayQueries,
+          todayTokens,
+          dailyMessageLimit: msgLimit,
+          dailyTokenLimit: tknLimit,
+          remainingQueries: Math.max(0, msgLimit - todayQueries),
+          remainingTokens: Math.max(0, tknLimit - todayTokens),
+          queryPercentage,
+          tokenPercentage,
+          status: isExceeded ? 'EXCEEDED' : isNearLimit ? 'NEAR_LIMIT' : 'NORMAL',
+          exceededMetric: queriesExceeded && tokensExceeded ? 'both' : queriesExceeded ? 'queries' : tokensExceeded ? 'tokens' : 'none',
+          updatedAt: usage?.updated_at || null,
+        };
+      };
+
+      for (const u of userRows) {
+        const email = String(u.email || '').trim().toLowerCase();
+        if (!email) continue;
+        seenEmails.add(email);
+        users.push(buildEntry(email, u.full_name, u.department, u.role, usageMap.get(email)));
+      }
+
+      for (const [email, usage] of usageMap.entries()) {
+        if (seenEmails.has(email)) continue;
+        users.push(buildEntry(email, usage.employee_name || email, '', 'employee', usage));
+      }
+
+      return res.json({
+        success: true,
+        source: 'mysql:employee_daily_usage',
+        usageDate: todayDateStr,
+        dailyMessageLimit: msgLimit,
+        dailyTokenLimit: tknLimit,
+        totalUsers: users.length,
+        exceededCount: users.filter(u => u.status === 'EXCEEDED').length,
+        users,
+      });
     }
 
     // User Telemetry & Pre-flight Gate Check (Requires active session OR valid service-to-service Basic Auth)
