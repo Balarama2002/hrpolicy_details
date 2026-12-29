@@ -90,21 +90,12 @@ export default function App() {
       // Daily quota Teams alerts now run 24/7 on the backend server (server.js)
 
       if (isAdmin) {
-        const combined = [];
-        if (typeof listUsers === 'function') {
-          try {
-            const res = await listUsers();
-            const userList = Array.isArray(res) ? res : (res?.users || []);
-            combined.push(...userList);
-          } catch {}
-        }
         try {
           const greytHrList = await fetchEmployeeDirectory();
-          if (Array.isArray(greytHrList)) {
-            combined.push(...greytHrList);
-          }
-        } catch {}
-        setDirectoryUsers(combined);
+          setDirectoryUsers(Array.isArray(greytHrList) ? greytHrList : []);
+        } catch {
+          setDirectoryUsers([]);
+        }
       }
 
       if (isAdmin && config.apiKey && config.baseUrl) {
