@@ -13,13 +13,13 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { validateCorporateEmailFormat } from '../../utils/validation';
+import AmbientBackground from '../AmbientBackground';
 
 export default function AuthPage({ theme = 'dark', onToggleTheme }) {
   const { sendOtp, verifyOtp, startEntraOAuth, completeEntraLogin } = useAuth();
   const [step, setStep] = useState('email'); // 'email' | 'otp'
   const [identifier, setIdentifier] = useState('');
   const [sentEmail, setSentEmail] = useState('');
-  const [devOtpCode, setDevOtpCode] = useState('');
   const [otpDigits, setOtpDigits] = useState(['', '', '', '', '', '']);
   const [isLoading, setIsLoading] = useState(false);
   const [isEntraLoading, setIsEntraLoading] = useState(false);
@@ -103,7 +103,6 @@ export default function AuthPage({ theme = 'dark', onToggleTheme }) {
     try {
       const res = await sendOtp(clean);
       setSentEmail(res.email || clean);
-      setDevOtpCode(res.dev_otp || '');
       setStep('otp');
       setResendCountdown(60);
       setSuccessNotice(`Verification code sent to ${res.email || clean}`);
@@ -178,7 +177,6 @@ export default function AuthPage({ theme = 'dark', onToggleTheme }) {
     setIsLoading(true);
     try {
       const res = await sendOtp(sentEmail);
-      if (res.dev_otp) setDevOtpCode(res.dev_otp);
       setSuccessNotice(`New verification code sent to ${sentEmail}`);
       setResendCountdown(60);
       setOtpDigits(['', '', '', '', '', '']);
@@ -192,11 +190,8 @@ export default function AuthPage({ theme = 'dark', onToggleTheme }) {
 
   return (
     <div className="min-h-screen w-full flex flex-col justify-between bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 transition-colors duration-200 relative overflow-hidden font-sans">
-      {/* Subtle Ambient Background */}
-      <div className="pointer-events-none fixed inset-0 overflow-hidden">
-        <div className="animate-ambient-1 absolute -top-40 left-1/2 -translate-x-1/2 w-[46rem] h-[28rem] rounded-full bg-blue-500/10 dark:bg-blue-600/10 blur-[120px]" />
-        <div className="animate-ambient-2 absolute -bottom-40 left-1/3 w-[36rem] h-[24rem] rounded-full bg-indigo-500/10 dark:bg-indigo-600/10 blur-[120px]" />
-      </div>
+      {/* Constellation Triangles + Login Horizon Waves Background */}
+      <AmbientBackground theme={theme} waveVariant="login" />
 
       {/* Top Bar */}
       <header className="relative z-10 w-full max-w-6xl mx-auto px-6 py-5 flex items-center justify-between">
@@ -344,21 +339,6 @@ export default function AuthPage({ theme = 'dark', onToggleTheme }) {
                   />
                 ))}
               </div>
-
-              {devOtpCode && (
-                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-600 dark:text-amber-300 text-xs flex items-center justify-between">
-                  <span>
-                    Code: <strong className="font-mono tracking-wider">{devOtpCode}</strong>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setOtpDigits(devOtpCode.split(''))}
-                    className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-[11px] cursor-pointer"
-                  >
-                    Auto-fill
-                  </button>
-                </div>
-              )}
 
               <button
                 type="submit"

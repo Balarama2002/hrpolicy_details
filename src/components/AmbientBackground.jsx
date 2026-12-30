@@ -6,7 +6,7 @@ import React, { useEffect, useRef } from 'react';
  * Combines a crisp CSS micro-dot grid with a 60fps Canvas layer of flowing
  * aurora-silk waves and subtle drifting constellation nodes.
  */
-export default function AmbientBackground({ theme = 'light' }) {
+export default function AmbientBackground({ theme = 'light', showWaves = true, waveVariant = 'default' }) {
   const canvasRef = useRef(null);
   const isDark = theme === 'dark';
 
@@ -38,8 +38,8 @@ export default function AmbientBackground({ theme = 'light' }) {
     resize();
     window.addEventListener('resize', resize);
 
-    // Subtle drifting nodes (kept lightweight for mobile & desktop)
-    const nodeCount = width < 640 ? 16 : 30;
+    // Drifting constellation nodes (forms crisp geometric triangles across viewport)
+    const nodeCount = width < 640 ? 28 : 58;
     const nodes = Array.from({ length: nodeCount }, (_, i) => ({
       x: ((i * 137.5) % 100) * 0.01 * width,
       y: ((i * 73.1) % 100) * 0.01 * height,
@@ -49,12 +49,13 @@ export default function AmbientBackground({ theme = 'light' }) {
       phase: i * 0.6,
     }));
 
-    const waves = [
+    const defaultWaves = [
       {
         amp: 38,
         freq: 0.0022,
         speed: 0.00055,
         yOffset: 0.24,
+        slope: 0,
         lightColor: 'rgba(59, 130, 246, 0.075)',
         darkColor: 'rgba(59, 130, 246, 0.11)',
         strokeLight: 'rgba(59, 130, 246, 0.16)',
@@ -65,6 +66,7 @@ export default function AmbientBackground({ theme = 'light' }) {
         freq: 0.0017,
         speed: -0.00042,
         yOffset: 0.52,
+        slope: 0,
         lightColor: 'rgba(99, 102, 241, 0.065)',
         darkColor: 'rgba(99, 102, 241, 0.10)',
         strokeLight: 'rgba(99, 102, 241, 0.14)',
@@ -75,12 +77,40 @@ export default function AmbientBackground({ theme = 'light' }) {
         freq: 0.0028,
         speed: 0.00068,
         yOffset: 0.78,
+        slope: 0,
         lightColor: 'rgba(14, 165, 233, 0.06)',
         darkColor: 'rgba(14, 165, 233, 0.09)',
         strokeLight: 'rgba(14, 165, 233, 0.14)',
         strokeDark: 'rgba(56, 189, 248, 0.18)',
       },
     ];
+
+    const loginWaves = [
+      {
+        amp: 52,
+        freq: 0.0014,
+        speed: 0.00045,
+        yOffset: 0.80,
+        slope: -0.08,
+        lightColor: 'rgba(79, 70, 229, 0.085)',
+        darkColor: 'rgba(99, 102, 241, 0.13)',
+        strokeLight: 'rgba(79, 70, 229, 0.22)',
+        strokeDark: 'rgba(129, 140, 248, 0.28)',
+      },
+      {
+        amp: 38,
+        freq: 0.0021,
+        speed: -0.00058,
+        yOffset: 0.88,
+        slope: 0.05,
+        lightColor: 'rgba(14, 165, 233, 0.08)',
+        darkColor: 'rgba(56, 189, 248, 0.11)',
+        strokeLight: 'rgba(14, 165, 233, 0.20)',
+        strokeDark: 'rgba(56, 189, 248, 0.25)',
+      },
+    ];
+
+    const waves = waveVariant === 'login' ? loginWaves : defaultWaves;
 
     let startTime = performance.now();
 
@@ -89,47 +119,54 @@ export default function AmbientBackground({ theme = 'light' }) {
       ctx.clearRect(0, 0, width, height);
 
       // 1. Flowing Aurora Silk Waves
-      for (let w = 0; w < waves.length; w++) {
-        const wave = waves[w];
-        const baseY = height * wave.yOffset;
-        const phase = elapsed * wave.speed + w * 2.1;
+      if (showWaves && waveVariant !== 'none') {
+        for (let w = 0; w < waves.length; w++) {
+          const wave = waves[w];
+          const baseY = height * wave.yOffset;
+          const phase = elapsed * wave.speed + w * 2.1;
+          const slope = wave.slope || 0;
 
-        ctx.beginPath();
-        ctx.moveTo(0, height);
-        const step = width < 640 ? 24 : 18;
-        for (let x = 0; x <= width + step; x += step) {
-          const y =
-            baseY +
-            Math.sin(x * wave.freq + phase) * wave.amp +
-            Math.cos(x * wave.freq * 0.55 - phase * 0.8) * (wave.amp * 0.45);
-          ctx.lineTo(x, y);
+          ctx.beginPath();
+          ctx.moveTo(0, height);
+          const step = width < 640 ? 24 : 18;
+          for (let x = 0; x <= width + step; x += step) {
+            const tilt = (x / Math.max(width, 1) - 0.5) * height * slope;
+            const y =
+              baseY +
+              tilt +
+              Math.sin(x * wave.freq + phase) * wave.amp +
+              Math.cos(x * wave.freq * 0.55 - phase * 0.8) * (wave.amp * 0.45);
+            ctx.lineTo(x, y);
+          }
+          ctx.lineTo(width, height);
+          ctx.closePath();
+
+          const grad = ctx.createLinearGradient(0, baseY - wave.amp * 1.5, 0, height);
+          grad.addColorStop(0, isDark ? wave.darkColor : wave.lightColor);
+          grad.addColorStop(0.65, 'rgba(0, 0, 0, 0)');
+          ctx.fillStyle = grad;
+          ctx.fill();
+
+          // Crisp subtle top ribbon line
+          ctx.beginPath();
+          for (let x = 0; x <= width + step; x += step) {
+            const tilt = (x / Math.max(width, 1) - 0.5) * height * slope;
+            const y =
+              baseY +
+              tilt +
+              Math.sin(x * wave.freq + phase) * wave.amp +
+              Math.cos(x * wave.freq * 0.55 - phase * 0.8) * (wave.amp * 0.45);
+            if (x === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.strokeStyle = isDark ? wave.strokeDark : wave.strokeLight;
+          ctx.lineWidth = 1.25;
+          ctx.stroke();
         }
-        ctx.lineTo(width, height);
-        ctx.closePath();
-
-        const grad = ctx.createLinearGradient(0, baseY - wave.amp * 1.5, 0, height);
-        grad.addColorStop(0, isDark ? wave.darkColor : wave.lightColor);
-        grad.addColorStop(0.55, 'rgba(0, 0, 0, 0)');
-        ctx.fillStyle = grad;
-        ctx.fill();
-
-        // Crisp subtle top ribbon line
-        ctx.beginPath();
-        for (let x = 0; x <= width + step; x += step) {
-          const y =
-            baseY +
-            Math.sin(x * wave.freq + phase) * wave.amp +
-            Math.cos(x * wave.freq * 0.55 - phase * 0.8) * (wave.amp * 0.45);
-          if (x === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
-        }
-        ctx.strokeStyle = isDark ? wave.strokeDark : wave.strokeLight;
-        ctx.lineWidth = 1.25;
-        ctx.stroke();
       }
 
       // 2. Drifting AI Constellation Nodes + Links
-      const maxDist = width < 640 ? 115 : 155;
+      const maxDist = width < 640 ? 135 : 195;
       for (let i = 0; i < nodes.length; i++) {
         const n = nodes[i];
         if (!prefersReducedMotion) {
@@ -148,7 +185,7 @@ export default function AmbientBackground({ theme = 'light' }) {
           const dy = n.y - m.y;
           const dist = Math.hypot(dx, dy);
           if (dist < maxDist) {
-            const alpha = (1 - dist / maxDist) * (isDark ? 0.22 : 0.16);
+            const alpha = (1 - dist / maxDist) * (isDark ? 0.28 : 0.22);
             ctx.beginPath();
             ctx.moveTo(n.x, n.y);
             ctx.lineTo(m.x, m.y);
@@ -183,7 +220,7 @@ export default function AmbientBackground({ theme = 'light' }) {
       window.removeEventListener('resize', resize);
       if (animationFrameId) cancelAnimationFrame(animationFrameId);
     };
-  }, [isDark]);
+  }, [isDark, showWaves, waveVariant]);
 
   return (
     <div

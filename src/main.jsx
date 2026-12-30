@@ -11,10 +11,17 @@ class ErrorBoundary extends React.Component {
   }
 
   static getDerivedStateFromError(error) {
+    if (error?.name === 'NotFoundError' && String(error?.message || '').includes('removeChild')) {
+      return { hasError: false, error: null };
+    }
     return { hasError: true, error };
   }
 
   componentDidCatch(error, errorInfo) {
+    if (error?.name === 'NotFoundError' && String(error?.message || '').includes('removeChild')) {
+      this.setState({ hasError: false, error: null });
+      return;
+    }
     console.error("Dashboard Render Error:", error, errorInfo);
   }
 

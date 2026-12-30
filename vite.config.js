@@ -23,9 +23,13 @@ import {
   browseConnectorFiles,
   browseSlackChannels,
   syncSelectedFilesToPinecone,
+  runTenantSandboxQuery,
+  applyTenantModelFallback,
+  generatePolicyGapDraft,
+  publishPolicyDraftToConnector,
 } from './server/services/n8nConnectorProvisioner.js';
 
-dotenv.config();
+dotenv.config({ override: true });
 
 // Custom dev middleware: proxies n8n requests and provides local dev mock for Hostinger API
 function devApiPlugin() {
@@ -91,6 +95,47 @@ function devApiPlugin() {
   const pendingGoogleOAuth = new Map();
   const pendingMicrosoftOAuth = new Map();
   const devUserWebhookCooldown = new Map();
+  const devAdminAuditLogs = [];
+  const devRateLimits = new Map();
+
+  function checkDevRateLimit(ip, bucket = 'api', maxPerMin = 150) {
+    const key = `${ip || 'local'}:${bucket}`;
+    const now = Date.now();
+    const entry = devRateLimits.get(key) || { count: 0, resetAt: now + 60000 };
+    if (now > entry.resetAt) {
+      entry.count = 0;
+      entry.resetAt = now + 60000;
+    }
+    entry.count += 1;
+    devRateLimits.set(key, entry);
+    return entry.count <= maxPerMin;
+  }
+
+  function recordDevAdminAudit({
+    tenant_id = 1,
+    actor_email = 'system',
+    actor_name = 'Admin',
+    action_type,
+    target_resource = '',
+    before_value = null,
+    after_value = null,
+    ip_address = 'localhost',
+  }) {
+    devAdminAuditLogs.unshift({
+      id: `audit_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      tenant_id: Number(tenant_id || 1),
+      actor_email,
+      actor_name,
+      action_type,
+      target_resource,
+      before_value: before_value !== null && typeof before_value === 'object' ? JSON.stringify(before_value) : (before_value ?? ''),
+      after_value: after_value !== null && typeof after_value === 'object' ? JSON.stringify(after_value) : (after_value ?? ''),
+      ip_address,
+      created_at: new Date().toISOString(),
+    });
+    if (devAdminAuditLogs.length > 500) devAdminAuditLogs.length = 500;
+    saveDevStore();
+  }
 
   // Persist local dev tenants, users, and connectors across Vite restarts
   function loadDevStore() {
@@ -108,6 +153,9 @@ function devApiPlugin() {
           raw.connectors.forEach((c) => devConnectors.set(Number(c.id), c));
           nextDevConnectorId = Math.max(nextDevConnectorId, ...raw.connectors.map((c) => Number(c.id) + 1));
         }
+        if (Array.isArray(raw.adminAuditLogs)) {
+          devAdminAuditLogs.push(...raw.adminAuditLogs.slice(0, 500));
+        }
       }
     } catch (e) {}
   }
@@ -119,12 +167,23 @@ function devApiPlugin() {
         users: Array.from(devUsers.values()),
         tenants: Array.from(devTenants.values()),
         connectors: Array.from(devConnectors.values()),
+        adminAuditLogs: devAdminAuditLogs.slice(0, 500),
       }, null, 2));
     } catch (e) {}
   }
 
   loadDevStore();
   const N8N_EMAIL_SERVICE_URL = process.env.N8N_EMAIL_SERVICE_WEBHOOK_URL || 'https://n8n.srv1901759.hstgr.cloud/webhook/email-service';
+
+  function getDevEmailWebhookHeaders() {
+    const headers = { 'Content-Type': 'application/json' };
+    const u = process.env.N8N_WEBHOOK_BASIC_USER || process.env.N8N_EMAIL_BASIC_USER || '';
+    const p = process.env.N8N_WEBHOOK_BASIC_PASS || process.env.N8N_EMAIL_BASIC_PASS || '';
+    if (u && p) {
+      headers.Authorization = `Basic ${Buffer.from(`${u}:${p}`).toString('base64')}`;
+    }
+    return headers;
+  }
 
   async function dispatchDevN8nWebhook(actionName, payload = {}) {
     const url = `${N8N_EMAIL_SERVICE_URL}?action=${encodeURIComponent(actionName)}&type=${encodeURIComponent(actionName)}`;
@@ -137,7 +196,7 @@ function devApiPlugin() {
     try {
       const response = await fetch(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getDevEmailWebhookHeaders(),
         body: JSON.stringify(body),
       });
       console.log(`[DEV n8n Webhook] email-service (${actionName}) dispatched: HTTP ${response.status}`);
@@ -235,6 +294,9 @@ function devApiPlugin() {
               role: user.role || 'technical',
               tenant_id: user.tenant_id || 1,
               company_name: tenantRecord?.company_name || user.company_name || 'Organization',
+              logo_url: tenantRecord?.logo_url || null,
+              bot_display_name: tenantRecord?.bot_display_name || null,
+              welcome_message: tenantRecord?.welcome_message || null,
               last_login: user.last_login,
             };
             const token = Buffer.from(JSON.stringify({ id: user.id, email: user.email, role: user.role, ts: Date.now() })).toString('base64');
@@ -468,10 +530,19 @@ function devApiPlugin() {
 
               // Mandatory company domain check against active onboarded tenants
               const tenantMgmtActions = new Set([
-                'list-tenants', 'add-tenant', 'update-tenant', 'update-tenant-status', 'delete-tenant',
+                'list-tenants', 'add-tenant', 'update-tenant', 'get-tenant-settings', 'update-tenant-branding', 'check-tenant-budget', 'update-tenant-status', 'delete-tenant',
                 'list-connectors', 'save-connector', 'delete-connector', 'sync-connector', 'deploy-workspace', 'google-oauth-start', 'microsoft-oauth-start', 'entra-oauth-start',
-                'browse-connector-files', 'sync-selected-files', 'list-slack-channels', 'save-slack-channel', 'list-provider-models', 'bulk-add-users'
+                'browse-connector-files', 'sync-selected-files', 'list-slack-channels', 'save-slack-channel', 'list-provider-models', 'bulk-add-users', 'test-rag-chat',
+                'n8n-analytics-feed', 'n8n-jira-sync', 'n8n-quota-alert', 'n8n-test-connection', 'list-admin-audit-logs', 'log-admin-action',
+                'generate-policy-draft', 'publish-policy-draft'
               ]);
+              const clientIp = req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'localhost';
+              const isAuthAttempt = reqAction === 'send-otp' || reqAction === 'verify-otp' || reqAction === 'login';
+              if (!checkDevRateLimit(clientIp, isAuthAttempt ? 'auth' : 'api', isAuthAttempt ? 15 : 180)) {
+                res.statusCode = 429;
+                res.end(JSON.stringify({ success: false, error: 'Too many requests. Please wait a minute and try again.' }));
+                return;
+              }
               if (email && !tenantMgmtActions.has(reqAction)) {
                 const emailDomain = email.includes('@') ? `@${email.split('@')[1]}` : '';
                 const matchedTenant = Array.from(devTenants.values()).find(
@@ -603,7 +674,7 @@ function devApiPlugin() {
                   try {
                     const n8nRes = await fetch(n8nWebhook, {
                       method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
+                      headers: getDevEmailWebhookHeaders(),
                       body: JSON.stringify({
                         action: 'send_otp',
                         type: 'send_otp',
@@ -623,9 +694,11 @@ function devApiPlugin() {
                       mailSent = true;
                       deliveryMethod = 'n8n_webhook';
                       console.log(`[n8n OTP Webhook] Dispatched OTP payload for ${email} to n8n`);
+                    } else {
+                      console.warn(`[n8n OTP Webhook] Rejected with HTTP ${n8nRes.status}. Set N8N_EMAIL_BASIC_USER / N8N_EMAIL_BASIC_PASS or SMTP_USER / SMTP_PASS in .env.`);
                     }
                   } catch (err) {
-                    // n8n webhook might not be listening yet, ignore quietly
+                    console.warn('[n8n OTP Webhook Error]', err.message);
                   }
                 }
 
@@ -644,7 +717,6 @@ function devApiPlugin() {
                   email,
                   mail_sent: mailSent,
                   delivery_method: deliveryMethod,
-                  dev_otp: !mailSent ? otp : undefined,
                 }));
                 return;
               }
@@ -709,6 +781,9 @@ function devApiPlugin() {
                     role: user.role || 'technical',
                     tenant_id: user.tenant_id || 1,
                     company_name: tenantRecord?.company_name || 'TechyGeekHub',
+                    logo_url: tenantRecord?.logo_url || null,
+                    bot_display_name: tenantRecord?.bot_display_name || null,
+                    welcome_message: tenantRecord?.welcome_message || null,
                     last_login: user.last_login,
                   },
                   token: 'dev_token_' + Date.now(),
@@ -1054,6 +1129,9 @@ function devApiPlugin() {
                 const primaryContactEmail = (body.primary_contact_email || body.primaryContactEmail || '').trim().toLowerCase();
                 const industry = (body.industry || 'Technology').trim();
                 const planTier = (body.plan_tier || body.planTier || 'enterprise').trim().toLowerCase();
+                const logoUrl = (body.logo_url || body.logoUrl || '').trim() || null;
+                const botDisplayName = (body.bot_display_name || body.botDisplayName || '').trim() || null;
+                const welcomeMessage = (body.welcome_message || body.welcomeMessage || '').trim() || null;
                 const n8nFolderId = (body.n8n_folder_id || body.n8nFolderId || '').trim() || null;
                 const provisionAdmin = body.provision_admin !== false && body.provisionAdmin !== false;
 
@@ -1098,6 +1176,9 @@ function devApiPlugin() {
                   primary_contact_email: primaryContactEmail || null,
                   industry,
                   plan_tier: planTier,
+                  logo_url: logoUrl,
+                  bot_display_name: botDisplayName,
+                  welcome_message: welcomeMessage,
                   pinecone_namespace: `tenant_${tenantKey}`,
                   n8n_folder_id: n8nFolderId,
                   status: 'active',
@@ -1158,6 +1239,9 @@ function devApiPlugin() {
                 const primaryContactEmail = (body.primary_contact_email || body.primaryContactEmail || '').trim().toLowerCase();
                 const industry = (body.industry || 'Technology').trim();
                 const planTier = (body.plan_tier || body.planTier || 'enterprise').trim().toLowerCase();
+                const logoUrl = body.logo_url !== undefined ? ((body.logo_url || '').trim() || null) : undefined;
+                const botDisplayName = body.bot_display_name !== undefined ? ((body.bot_display_name || '').trim() || null) : undefined;
+                const welcomeMessage = body.welcome_message !== undefined ? ((body.welcome_message || '').trim() || null) : undefined;
 
                 if (!tenantId || !devTenants.has(tenantId) || !companyName) {
                   res.statusCode = 400;
@@ -1170,8 +1254,245 @@ function devApiPlugin() {
                 t.primary_contact_email = primaryContactEmail || null;
                 t.industry = industry;
                 t.plan_tier = planTier;
+                if (logoUrl !== undefined) t.logo_url = logoUrl;
+                if (botDisplayName !== undefined) t.bot_display_name = botDisplayName;
+                if (welcomeMessage !== undefined) t.welcome_message = welcomeMessage;
                 devTenants.set(tenantId, t);
-                res.end(JSON.stringify({ success: true, message: `Customer "${companyName}" updated successfully.` }));
+                saveDevStore();
+                res.end(JSON.stringify({ success: true, message: `Customer "${companyName}" updated successfully.`, tenant: t }));
+                return;
+              }
+
+              if (reqAction === 'get-tenant-settings') {
+                const tenantId = Number(urlObj.searchParams.get('tenant_id') || body.tenant_id || 1);
+                const t = devTenants.get(tenantId) || Array.from(devTenants.values()).find((x) => Number(x.id) === 1);
+                if (!t) {
+                  res.statusCode = 404;
+                  res.end(JSON.stringify({ success: false, error: 'Tenant not found.' }));
+                  return;
+                }
+                res.end(JSON.stringify({ success: true, tenant: t }));
+                return;
+              }
+
+              if (reqAction === 'update-tenant-branding') {
+                const tenantId = Number(body.id || body.tenant_id || 1);
+                const t = devTenants.get(tenantId);
+                if (!t) {
+                  res.statusCode = 404;
+                  res.end(JSON.stringify({ success: false, error: 'Tenant not found.' }));
+                  return;
+                }
+                const companyName = (body.company_name || t.company_name || '').trim();
+                if (!companyName) {
+                  res.statusCode = 400;
+                  res.end(JSON.stringify({ success: false, error: 'Company Name is required.' }));
+                  return;
+                }
+                t.company_name = companyName;
+                if (body.industry !== undefined) t.industry = String(body.industry || '').trim() || t.industry;
+                if (body.primary_contact_name !== undefined) t.primary_contact_name = String(body.primary_contact_name || '').trim() || null;
+                if (body.primary_contact_email !== undefined) t.primary_contact_email = String(body.primary_contact_email || '').trim().toLowerCase() || null;
+                if (body.logo_url !== undefined) t.logo_url = String(body.logo_url || '').trim() || null;
+                if (body.bot_display_name !== undefined) t.bot_display_name = String(body.bot_display_name || '').trim() || null;
+                if (body.welcome_message !== undefined) t.welcome_message = String(body.welcome_message || '').trim() || null;
+                if (body.monthly_token_budget !== undefined) t.monthly_token_budget = Number(body.monthly_token_budget) || 5000000;
+                if (body.monthly_dollar_budget !== undefined) t.monthly_dollar_budget = Number(body.monthly_dollar_budget) || 50;
+                if (body.primary_model !== undefined) t.primary_model = String(body.primary_model || '').trim() || 'models/gemini-2.5-pro';
+                if (body.use_primary_as_fallback !== undefined) t.use_primary_as_fallback = Boolean(body.use_primary_as_fallback);
+                if (body.fallback_model !== undefined) t.fallback_model = String(body.fallback_model || '').trim() || 'models/gemini-2.5-flash';
+                if (body.stakeholder_emails !== undefined) t.stakeholder_emails = String(body.stakeholder_emails || '').trim();
+                devTenants.set(tenantId, t);
+                saveDevStore();
+                res.end(JSON.stringify({ success: true, message: 'Workspace branding saved.', tenant: t }));
+                return;
+              }
+
+              if (reqAction === 'check-tenant-budget') {
+                const tenantId = Number(body.tenant_id || body.id || 1);
+                const monthlyTokens = Number(body.monthly_tokens || 0);
+                const monthlyCost = Number(body.monthly_cost || 0);
+                const monthKey = new Date().toISOString().slice(0, 7);
+                const t = devTenants.get(tenantId) || Array.from(devTenants.values()).find((x) => Number(x.id) === 1);
+                if (!t) {
+                  res.statusCode = 404;
+                  res.end(JSON.stringify({ success: false, error: 'Tenant not found.' }));
+                  return;
+                }
+                const tokenBudget = Number(t.monthly_token_budget || 5000000);
+                const dollarBudget = Number(t.monthly_dollar_budget || 50);
+                const fallbackModel = t.fallback_model || 'models/gemini-2.5-flash';
+                const tokenPct = tokenBudget > 0 ? (monthlyTokens / tokenBudget) * 100 : 0;
+                const dollarPct = dollarBudget > 0 ? (monthlyCost / dollarBudget) * 100 : 0;
+                const maxPct = Math.max(tokenPct, dollarPct);
+
+                let triggered80 = false;
+                let triggered100 = false;
+                let fallbackResult = null;
+                const slug = String(t.tenant_key || t.company_name || 'tenant').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+                const alertWebhook = tenantId === 1
+                  ? 'https://n8n.srv1901759.hstgr.cloud/webhook/quota-alert'
+                  : `https://n8n.srv1901759.hstgr.cloud/webhook/${slug}-quota-alert`;
+
+                if (maxPct >= 80 && t.budget_alert_80_sent_month !== monthKey) {
+                  triggered80 = true;
+                  t.budget_alert_80_sent_month = monthKey;
+                  const msg80 = `⚠️ AI Budget 80% Warning (${t.company_name}): ${Math.round(maxPct)}% used (${monthlyTokens.toLocaleString()} / ${tokenBudget.toLocaleString()} tokens, $${monthlyCost.toFixed(2)} / $${dollarBudget.toFixed(2)}).`;
+                  await fetch(alertWebhook, {
+                    method: 'POST',
+                    headers: getDevEmailWebhookHeaders(),
+                    body: JSON.stringify({ event: 'TENANT_AI_BUDGET_80', tenant: t.company_name, summary: msg80 }),
+                  }).catch(() => {});
+                  const recipients = String(t.stakeholder_emails || t.primary_contact_email || '').trim();
+                  if (recipients) {
+                    await dispatchDevN8nWebhook('budget_alert', {
+                      email: recipients,
+                      company_name: t.company_name,
+                      subject: `AI Budget 80% Warning — ${t.company_name}`,
+                      summary: msg80,
+                    });
+                  }
+                }
+
+                if (maxPct >= 100 && t.budget_alert_100_sent_month !== monthKey) {
+                  triggered100 = true;
+                  t.budget_alert_100_sent_month = monthKey;
+                  t.fallback_active = true;
+                  fallbackResult = await applyTenantModelFallback(t, fallbackModel).catch((e) => ({ applied: false, error: e.message }));
+                  const msg100 = `🚨 AI Budget 100% Reached (${t.company_name}): ${Math.round(maxPct)}% used. Automatic fallback to ${fallbackModel} ${fallbackResult?.applied ? 'activated' : 'triggered'}.`;
+                  await fetch(alertWebhook, {
+                    method: 'POST',
+                    headers: getDevEmailWebhookHeaders(),
+                    body: JSON.stringify({ event: 'TENANT_AI_BUDGET_100_FALLBACK', tenant: t.company_name, summary: msg100 }),
+                  }).catch(() => {});
+                  const recipients = String(t.stakeholder_emails || t.primary_contact_email || '').trim();
+                  if (recipients) {
+                    await dispatchDevN8nWebhook('budget_alert', {
+                      email: recipients,
+                      company_name: t.company_name,
+                      subject: `AI Budget 100% Reached & Fallback Activated — ${t.company_name}`,
+                      summary: msg100,
+                    });
+                  }
+                }
+
+                devTenants.set(tenantId, t);
+                saveDevStore();
+                res.end(JSON.stringify({
+                  success: true,
+                  month: monthKey,
+                  maxPct: Math.round(maxPct),
+                  triggered80,
+                  triggered100,
+                  fallbackActive: Boolean(t.fallback_active || triggered100),
+                  fallbackModel,
+                  fallbackResult,
+                }));
+                return;
+              }
+
+              // BFF PROXY: Analytics Feed (hides n8n URL & Basic Auth from browser)
+              if (reqAction === 'n8n-analytics-feed') {
+                const tenantName = urlObj.searchParams.get('tenant_name') || body.tenant_name || '';
+                const baseFeed = 'https://n8n.srv1901759.hstgr.cloud/webhook/hr-agent-analytics-live';
+                const params = new URLSearchParams();
+                if (tenantName) params.set('tenant_name', String(tenantName).trim());
+                params.set('_t', String(Date.now()));
+                try {
+                  const upstream = await fetch(`${baseFeed}?${params.toString()}`, {
+                    method: 'GET',
+                    headers: { ...getDevEmailWebhookHeaders(), Accept: 'application/json' },
+                  });
+                  const text = await upstream.text();
+                  res.statusCode = upstream.status;
+                  res.end(text || '[]');
+                } catch (err) {
+                  res.statusCode = 502;
+                  res.end(JSON.stringify({ success: false, error: err.message }));
+                }
+                return;
+              }
+
+              // BFF PROXY: JIRA Status Sync
+              if (reqAction === 'n8n-jira-sync') {
+                try {
+                  const upstream = await fetch('https://n8n.srv1901759.hstgr.cloud/webhook/sync-jira-ticket-status', {
+                    method: 'POST',
+                    headers: getDevEmailWebhookHeaders(),
+                    body: JSON.stringify(body || {}),
+                  });
+                  const text = await upstream.text();
+                  res.statusCode = upstream.status;
+                  res.end(text || JSON.stringify({ success: upstream.ok }));
+                } catch (err) {
+                  res.statusCode = 502;
+                  res.end(JSON.stringify({ success: false, error: err.message }));
+                }
+                return;
+              }
+
+              // BFF PROXY: Quota & Alert Webhook
+              if (reqAction === 'n8n-quota-alert') {
+                const targetUrl = String(body.webhook_url || '').trim() || 'https://n8n.srv1901759.hstgr.cloud/webhook/quota-alert';
+                try {
+                  const upstream = await fetch(targetUrl, {
+                    method: 'POST',
+                    headers: getDevEmailWebhookHeaders(),
+                    body: JSON.stringify(body.payload || body),
+                  });
+                  const text = await upstream.text();
+                  res.statusCode = upstream.status;
+                  res.end(JSON.stringify({ success: upstream.ok, status: upstream.status, body: text }));
+                } catch (err) {
+                  res.statusCode = 502;
+                  res.end(JSON.stringify({ success: false, error: err.message }));
+                }
+                return;
+              }
+
+              // BFF PROXY: Test n8n Connectivity
+              if (reqAction === 'n8n-test-connection') {
+                const base = String(body.baseUrl || process.env.N8N_BASE_URL || 'https://n8n.srv1901759.hstgr.cloud').replace(/\/+$/, '');
+                const key = String(body.apiKey || process.env.N8N_API_KEY || '').trim();
+                const start = Date.now();
+                try {
+                  const upstream = await fetch(`${base}/api/v1/workflows?limit=1`, {
+                    headers: { 'X-N8N-API-KEY': key, Accept: 'application/json' },
+                  });
+                  const data = await upstream.json().catch(() => ({}));
+                  if (!upstream.ok) {
+                    res.statusCode = upstream.status;
+                    res.end(JSON.stringify({ success: false, error: data?.message || `HTTP ${upstream.status}` }));
+                    return;
+                  }
+                  res.end(JSON.stringify({ success: true, latencyMs: Date.now() - start, message: `Connected (${Date.now() - start}ms)`, data }));
+                } catch (err) {
+                  res.statusCode = 502;
+                  res.end(JSON.stringify({ success: false, error: err.message }));
+                }
+                return;
+              }
+
+              // ADMIN AUDIT TRAIL: List & Log
+              if (reqAction === 'list-admin-audit-logs') {
+                const tid = Number(urlObj.searchParams.get('tenant_id') || body.tenant_id || 0);
+                const logs = tid ? devAdminAuditLogs.filter((l) => Number(l.tenant_id) === tid) : devAdminAuditLogs;
+                res.end(JSON.stringify({ success: true, logs: logs.slice(0, 200) }));
+                return;
+              }
+
+              if (reqAction === 'log-admin-action') {
+                recordDevAdminAudit({
+                  tenant_id: body.tenant_id || 1,
+                  actor_email: body.actor_email || 'admin',
+                  actor_name: body.actor_name || 'Admin',
+                  action_type: body.action_type || 'config_updated',
+                  target_resource: body.target_resource || '',
+                  before_value: body.before_value ?? null,
+                  after_value: body.after_value ?? null,
+                  ip_address: String(clientIp),
+                });
+                res.end(JSON.stringify({ success: true }));
                 return;
               }
 
@@ -1586,6 +1907,78 @@ function devApiPlugin() {
                     is_private: Boolean(ch.is_private),
                   }));
                   res.end(JSON.stringify({ success: true, channels }));
+                } catch (err) {
+                  res.statusCode = 400;
+                  res.end(JSON.stringify({ success: false, error: err.message }));
+                }
+                return;
+              }
+
+              if (reqAction === 'test-rag-chat') {
+                const tenantId = Number(body.tenant_id || urlObj.searchParams.get('tenant_id') || 1);
+                const question = String(body.question || '').trim();
+                const userName = String(body.user_name || '').trim();
+                const userEmail = String(body.user_email || '').trim();
+                const tenant = devTenants.get(tenantId) || { id: tenantId, company_name: 'TechyGeekHub' };
+                try {
+                  const result = await runTenantSandboxQuery(tenant, question, userName, userEmail);
+                  res.end(JSON.stringify({ success: true, ...result }));
+                } catch (err) {
+                  res.statusCode = 400;
+                  res.end(JSON.stringify({ success: false, error: err.message }));
+                }
+                return;
+              }
+
+              if (reqAction === 'generate-policy-draft') {
+                const tenantId = Number(body.tenant_id || urlObj.searchParams.get('tenant_id') || 1);
+                const question = String(body.question || '').trim();
+                const topic = String(body.topic || 'General HR Policies').trim();
+                const occurrences = Number(body.occurrences || 1);
+                const sampleAnswer = String(body.sample_answer || '').trim();
+                const tenant = devTenants.get(tenantId) || { id: tenantId, company_name: 'TechyGeekHub' };
+                const connectors = Array.from(devConnectors.values()).filter(
+                  (c) => Number(c.tenant_id) === tenantId && c.category === 'llm'
+                );
+                try {
+                  const draft = await generatePolicyGapDraft(tenant, { question, topic, occurrences, sampleAnswer, connectors });
+                  res.end(JSON.stringify({ success: true, ...draft }));
+                } catch (err) {
+                  res.statusCode = 400;
+                  res.end(JSON.stringify({ success: false, error: err.message }));
+                }
+                return;
+              }
+
+              if (reqAction === 'publish-policy-draft') {
+                const tenantId = Number(body.tenant_id || urlObj.searchParams.get('tenant_id') || 1);
+                const connectorId = Number(body.connector_id || 0);
+                const folderId = String(body.folder_id || '').trim();
+                const fileName = String(body.file_name || '').trim();
+                const content = String(body.content || '').trim();
+                const question = String(body.question || '').trim();
+                const actorEmail = String(body.actor_email || 'hr-admin').trim();
+                const actorName = String(body.actor_name || 'HR Admin').trim();
+                const tenant = devTenants.get(tenantId) || { id: tenantId, company_name: 'TechyGeekHub' };
+                const connector = devConnectors.get(connectorId);
+                if (!connector || Number(connector.tenant_id) !== tenantId) {
+                  res.statusCode = 404;
+                  res.end(JSON.stringify({ success: false, error: 'Selected knowledge source connector not found.' }));
+                  return;
+                }
+                try {
+                  const published = await publishPolicyDraftToConnector(tenant, connector, { fileName, content, folderId });
+                  recordDevAdminAudit({
+                    tenant_id: tenantId,
+                    actor_email: actorEmail,
+                    actor_name: actorName,
+                    action_type: 'publish_policy_draft',
+                    target_resource: published?.file?.name || fileName,
+                    before_value: question ? `Gap: ${question.slice(0, 120)}` : 'Policy Gap',
+                    after_value: `${connector.provider} (${published.mode})`,
+                    ip_address: String(clientIp),
+                  });
+                  res.end(JSON.stringify({ success: true, ...published }));
                 } catch (err) {
                   res.statusCode = 400;
                   res.end(JSON.stringify({ success: false, error: err.message }));

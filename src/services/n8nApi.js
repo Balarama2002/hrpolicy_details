@@ -1,4 +1,5 @@
 import { AUDIT_SEED_DATA } from '../data/seedData';
+import { getBackendBaseUrl } from './hostingerAuthService';
 
 // Local storage keys
 const N8N_CONFIG_KEY = 'tgh_hr_agent_n8n_config';
@@ -184,9 +185,29 @@ export function normalizeRow(row) {
   const jiraClosedUser = row.JIRA_Closed_User || row.jira_closed_user || '';
   const jiraCommentsList = parseJiraComments(jiraComments, jiraClosedUser, jiraCommentAddedDate, jiraCommentUpdatedDate);
   const latestJiraComment = jiraCommentsList.length > 0 ? jiraCommentsList[jiraCommentsList.length - 1].body : '';
+  let watchers = [];
+  if (row.WATCHERS) {
+    try {
+      const parsedW = typeof row.WATCHERS === 'string' ? JSON.parse(row.WATCHERS) : row.WATCHERS;
+      if (Array.isArray(parsedW)) watchers = parsedW;
+    } catch {
+      watchers = [];
+    }
+  }
+  const slaAlerted = String(row.SLA_ALERTED || '').toLowerCase() === 'true';
 
   const employeeName = row.NAME || row.name || row.EmployeeName || row.user_name || 'Anonymous Employee';
   const employeeEmail = row.EMAIL || row.email || row.user_email || null;
+  const rawCacheHit = row.CACHE_HIT ?? row.cache_hit ?? row.cacheHit;
+  const cacheHit =
+    rawCacheHit === true ||
+    String(rawCacheHit || '').trim().toLowerCase() === 'true';
+  const rawSimilarity = row.SIMILARITY_SCORE ?? row.similarity_score ?? row.similarityScore;
+  const parsedSimilarity =
+    rawSimilarity !== null && rawSimilarity !== undefined && String(rawSimilarity).trim() !== ''
+      ? Number(rawSimilarity)
+      : null;
+  const similarityScore = Number.isFinite(parsedSimilarity) ? parsedSimilarity : null;
   const rawTenantId =
     row.tenant_id ??
     row.TENANT_ID ??
@@ -221,6 +242,9 @@ export function normalizeRow(row) {
     jiraCommentAddedDate: jiraCommentAddedDate,
     jiraCommentUpdatedDate: jiraCommentUpdatedDate,
     jiraClosedUser: jiraClosedUser,
+    watchers: watchers,
+    chatId: row.CHAT_ID || '',
+    slaAlerted: slaAlerted,
     rawQuestion: row.QUESTION || '',
     cleanQuestion: row.cleanQuestion || cleanText(row.QUESTION),
     rawResponse: row.RESPONSE || '',
@@ -228,6 +252,8 @@ export function normalizeRow(row) {
     messageId: row.MESSAGE_ID || null,
     feedback: feedback,
     status: isSufficient ? 'Sufficient Data' : 'Insufficient Data',
+    cacheHit: cacheHit,
+    similarityScore: similarityScore,
     createdAt: row.createdAt || new Date().toISOString(),
     updatedAt: row.updatedAt || row.createdAt || new Date().toISOString(),
     ...tokenStats,
@@ -248,71 +274,35 @@ export function getProxiedUrl(targetUrl) {
   return cleanTarget;
 }
 
-// Test n8n REST API Connection
+// Test n8n REST API Connection via Backend BFF Proxy
 export async function testN8nConnection(baseUrl, apiKey) {
-  if (!baseUrl) {
-    throw new Error('Please enter an n8n Base URL');
+  const backendBase = getBackendBaseUrl();
+  const sep = backendBase.includes('?') ? '&' : '?';
+  const res = await fetch(`${backendBase}${sep}action=n8n-test-connection`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ baseUrl, apiKey }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.success === false) {
+    throw new Error(data.error || `n8n returned HTTP ${res.status}`);
   }
-  if (!apiKey) {
-    throw new Error('Please enter an n8n API Key');
-  }
-
-  const cleanBase = baseUrl.replace(/\/+$/, '');
-  const startTime = performance.now();
-  const proxiedUrl = getProxiedUrl(`${cleanBase}/api/v1/workflows?limit=1`);
-
-  try {
-    const res = await fetch(proxiedUrl, {
-      method: 'GET',
-      headers: {
-        'X-N8N-API-KEY': apiKey,
-        'Accept': 'application/json',
-      },
-    });
-
-    const elapsed = Math.round(performance.now() - startTime);
-
-    if (res.ok) {
-      const data = await res.json();
-      return {
-        success: true,
-        latencyMs: elapsed,
-        message: `Successfully connected to n8n instance! (${elapsed}ms)`,
-        data,
-      };
-    } else if (res.status === 401 || res.status === 403) {
-      throw new Error(`Authentication failed (HTTP ${res.status}): Please verify your n8n API Key.`);
-    } else {
-      let errDetail = res.statusText;
-      try {
-        const errJson = await res.json();
-        if (errJson.message) errDetail = errJson.message;
-      } catch {}
-      throw new Error(`n8n returned HTTP ${res.status}: ${errDetail}`);
-    }
-  } catch (error) {
-    throw error;
-  }
+  return data;
 }
 
-// Fetch Audit Log Rows directly from n8n Live Webhook Feed
+// Fetch Audit Log Rows via Backend BFF Proxy (no direct browser -> n8n calls)
 export async function fetchAuditLogs(config = getStoredConfig(), tenantName = null, tenantId = null) {
-  const feedUrl =
-    config.webhookUrl && !config.webhookUrl.includes('707e0d34-7070-4996-910f-89f1a79d110f')
-      ? config.webhookUrl
-      : 'https://n8n.srv1901759.hstgr.cloud/webhook/hr-agent-analytics-live';
-  const targetUrl = getProxiedUrl(feedUrl);
-
-  // Pass tenant_name as query parameter (never tenant_id) + cache-busting timestamp
+  const backendBase = getBackendBaseUrl();
+  const sep = backendBase.includes('?') ? '&' : '?';
   const params = new URLSearchParams();
   if (tenantName !== null && tenantName !== undefined && String(tenantName).trim() !== '') {
     params.set('tenant_name', String(tenantName).trim());
   }
   params.set('_t', String(Date.now()));
-  const urlWithCacheBuster = `${targetUrl}${targetUrl.includes('?') ? '&' : '?'}${params.toString()}`;
+  const proxyUrl = `${backendBase}${sep}action=n8n-analytics-feed&${params.toString()}`;
 
   try {
-    const res = await fetch(urlWithCacheBuster, {
+    const res = await fetch(proxyUrl, {
       method: 'GET',
       cache: 'no-store',
       headers: {

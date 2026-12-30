@@ -23,23 +23,138 @@ export default function ProviderLogo({ providerId, size = 36 }) {
 
     case 'aws_s3':
       return (
-        <div style={boxStyle} className="rounded-xl bg-orange-500/10 border border-orange-500/20 flex items-center justify-center shrink-0 p-1.5">
-          <svg viewBox="0 0 24 24" className="w-full h-full" fill="none">
-            <path d="M12 2L4 5.5v13L12 22l8-3.5v-13L12 2z" fill="#E05243" fillOpacity="0.18" stroke="#E05243" strokeWidth="1.8" strokeLinejoin="round" />
-            <path d="M4 5.5L12 9l8-3.5M12 9v13" stroke="#E05243" strokeWidth="1.8" strokeLinejoin="round" />
-            <ellipse cx="12" cy="5.5" rx="3.5" ry="1.2" fill="#E05243" />
+        <div style={boxStyle} className="rounded-xl bg-[#E25444]/10 border border-[#E25444]/25 flex items-center justify-center shrink-0 p-1.5">
+          <svg viewBox="0 0 24 24" className="w-full h-full">
+            <path d="M5 6.5L12 3.5l7 3v11l-7 3-7-3v-11z" fill="#E25444" fillOpacity="0.14" />
+            <path d="M6.5 7.2L12 9.6l5.5-2.4M6.5 7.2l5.5-2.4 5.5 2.4M6.5 7.2l1.2 10.6L12 19.6l4.3-1.8 1.2-10.6" stroke="#E25444" strokeWidth="1.7" strokeLinejoin="round" fill="none" />
+            <ellipse cx="12" cy="7.2" rx="5.5" ry="1.8" fill="#E25444" fillOpacity="0.28" stroke="#E25444" strokeWidth="1.4" />
           </svg>
         </div>
       );
 
     case 'sharepoint':
       return (
-        <div style={boxStyle} className="rounded-xl bg-teal-500/10 border border-teal-500/20 flex items-center justify-center shrink-0 p-1.5">
+        <div style={boxStyle} className="rounded-xl bg-[#038387]/10 border border-[#038387]/25 flex items-center justify-center shrink-0 p-1.5">
           <svg viewBox="0 0 24 24" className="w-full h-full">
-            <circle cx="14.5" cy="8.5" r="5.5" fill="#036C70" />
-            <circle cx="16.5" cy="15.5" r="4.5" fill="#1A9BA1" />
-            <rect x="2.5" y="6.5" width="11" height="11" rx="2" fill="#038387" />
-            <text x="8" y="14.5" textAnchor="middle" fill="#fff" fontSize="8" fontWeight="bold" fontFamily="sans-serif">S</text>
+            <circle cx="14.5" cy="7.5" r="5" fill="#036C70" />
+            <circle cx="17.2" cy="13.8" r="4.2" fill="#1A9BA1" />
+            <circle cx="13.5" cy="17.5" r="3.5" fill="#37C6D0" />
+            <rect x="2" y="6.2" width="11.5" height="11.5" rx="2.2" fill="#038387" />
+            <path d="M9.6 9.8c-.4-.3-1-.5-1.7-.5-1 0-1.7.5-1.7 1.3 0 .8.6 1.1 1.6 1.4.9.2 1.3.4 1.3.9 0 .5-.5.8-1.2.8-.7 0-1.3-.2-1.8-.6v1.2c.5.3 1.1.5 1.8.5 1.2 0 2.3-.5 2.3-1.9 0-1-.7-1.4-1.7-1.7-.8-.2-1.2-.4-1.2-.8 0-.4.4-.6.9-.6.5 0 1 .2 1.4.4V9.8z" fill="#fff" />
+          </svg>
+        </div>
+      );
+
+    case 'onedrive':
+      return (
+        <div style={boxStyle} className="rounded-xl bg-sky-500/10 border border-sky-500/20 flex items-center justify-center shrink-0 p-1.5">
+          <svg viewBox="0 0 24 24" className="w-full h-full">
+            <path d="M9.5 18h9a3.5 3.5 0 0 0 .5-6.96A5.5 5.5 0 0 0 8.3 9.2 4.5 4.5 0 0 0 9.5 18z" fill="#0078D4" />
+          </svg>
+        </div>
+      );
+
+    case 'dropbox':
+      return (
+        <div style={boxStyle} className="rounded-xl bg-blue-500/10 border border-blue-500/20 flex items-center justify-center shrink-0 p-1.5">
+          <svg viewBox="0 0 24 24" className="w-full h-full">
+            <path d="M7 4l5 3.2L7 10.4 2 7.2 7 4zm10 0l5 3.2-5 3.2-5-3.2L17 4zM2 13.6l5-3.2 5 3.2-5 3.2-5-3.2zm15-3.2l5 3.2-5 3.2-5-3.2 5-3.2zM7 17.8l5-3.2 5 3.2-5 3.2-5-3.2z" fill="#0061FF" />
+          </svg>
+        </div>
+      );
+
+    case 'box':
+      return (
+        <div style={boxStyle} className="rounded-xl bg-[#0061D5]/10 border border-[#0061D5]/25 flex items-center justify-center shrink-0 p-1">
+          <svg viewBox="0 0 24 24" className="w-full h-full">
+            <rect x="1.5" y="3.5" width="21" height="17" rx="5" fill="#0061D5" />
+            <circle cx="7.4" cy="13.2" r="2.1" fill="none" stroke="#fff" strokeWidth="1.6" />
+            <path d="M5.3 8.2v5" stroke="#fff" strokeWidth="1.6" strokeLinecap="round" />
+            <circle cx="12.2" cy="13.2" r="2.1" fill="none" stroke="#fff" strokeWidth="1.6" />
+            <path d="M15.8 11.2l3 4M18.8 11.2l-3 4" stroke="#fff" strokeWidth="1.6" strokeLinecap="round" />
+          </svg>
+        </div>
+      );
+
+    case 'sftp':
+      return (
+        <div style={boxStyle} className="rounded-xl bg-slate-700/10 border border-slate-500/25 flex items-center justify-center shrink-0 p-1.5">
+          <svg viewBox="0 0 24 24" className="w-full h-full" fill="none">
+            <rect x="3" y="4" width="18" height="16" rx="3" fill="#0F172A" />
+            <path d="M7 9.5l3 2.5-3 2.5M11.5 14.5h4.5" stroke="#38BDF8" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+            <circle cx="17.5" cy="8" r="2" fill="#22C55E" />
+          </svg>
+        </div>
+      );
+
+    case 'azure_blob':
+      return (
+        <div style={boxStyle} className="rounded-xl bg-cyan-500/10 border border-cyan-500/20 flex items-center justify-center shrink-0 p-1.5">
+          <svg viewBox="0 0 24 24" className="w-full h-full" fill="none">
+            <rect x="4" y="4" width="7" height="7" rx="1.5" fill="#0089D6" />
+            <rect x="13" y="4" width="7" height="7" rx="1.5" fill="#38BDF8" />
+            <rect x="4" y="13" width="7" height="7" rx="1.5" fill="#38BDF8" />
+            <rect x="13" y="13" width="7" height="7" rx="1.5" fill="#0089D6" />
+          </svg>
+        </div>
+      );
+
+    case 'zendesk':
+      return (
+        <div style={boxStyle} className="rounded-xl bg-emerald-600/10 border border-emerald-600/20 flex items-center justify-center shrink-0 p-1.5">
+          <svg viewBox="0 0 24 24" className="w-full h-full">
+            <rect x="3" y="4" width="18" height="16" rx="4" fill="#03363D" />
+            <text x="12" y="15.5" textAnchor="middle" fill="#fff" fontSize="9.5" fontWeight="bold" fontFamily="sans-serif">Z</text>
+          </svg>
+        </div>
+      );
+
+    case 'freshdesk':
+      return (
+        <div style={boxStyle} className="rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center shrink-0 p-1.5">
+          <svg viewBox="0 0 24 24" className="w-full h-full">
+            <rect x="3" y="4" width="18" height="16" rx="4" fill="#25C16F" />
+            <text x="12" y="15.5" textAnchor="middle" fill="#fff" fontSize="8.5" fontWeight="bold" fontFamily="sans-serif">FD</text>
+          </svg>
+        </div>
+      );
+
+    case 'bamboohr':
+      return (
+        <div style={boxStyle} className="rounded-xl bg-lime-500/10 border border-lime-500/20 flex items-center justify-center shrink-0 p-1.5">
+          <svg viewBox="0 0 24 24" className="w-full h-full">
+            <rect x="3" y="4" width="18" height="16" rx="4" fill="#73C41D" />
+            <text x="12" y="15.5" textAnchor="middle" fill="#fff" fontSize="8.5" fontWeight="bold" fontFamily="sans-serif">BH</text>
+          </svg>
+        </div>
+      );
+
+    case 'oracle_hcm':
+      return (
+        <div style={boxStyle} className="rounded-xl bg-red-500/10 border border-red-500/20 flex items-center justify-center shrink-0 p-1.5">
+          <svg viewBox="0 0 24 24" className="w-full h-full">
+            <rect x="3" y="4" width="18" height="16" rx="4" fill="#C74634" />
+            <text x="12" y="15.5" textAnchor="middle" fill="#fff" fontSize="9.5" fontWeight="bold" fontFamily="sans-serif">O</text>
+          </svg>
+        </div>
+      );
+
+    case 'sap_successfactors':
+      return (
+        <div style={boxStyle} className="rounded-xl bg-blue-500/10 border border-blue-500/20 flex items-center justify-center shrink-0 p-1.5">
+          <svg viewBox="0 0 24 24" className="w-full h-full">
+            <rect x="3" y="4" width="18" height="16" rx="4" fill="#0FAAFF" />
+            <text x="12" y="15" textAnchor="middle" fill="#fff" fontSize="7.5" fontWeight="bold" fontFamily="sans-serif">SAP</text>
+          </svg>
+        </div>
+      );
+
+    case 'workday':
+      return (
+        <div style={boxStyle} className="rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center shrink-0 p-1.5">
+          <svg viewBox="0 0 24 24" className="w-full h-full">
+            <rect x="3" y="4" width="18" height="16" rx="4" fill="#0875E1" />
+            <text x="12" y="15.5" textAnchor="middle" fill="#fff" fontSize="8.5" fontWeight="bold" fontFamily="sans-serif">WD</text>
           </svg>
         </div>
       );
@@ -80,11 +195,10 @@ export default function ProviderLogo({ providerId, size = 36 }) {
 
     case 'pinecone':
       return (
-        <div style={boxStyle} className="rounded-xl bg-cyan-500/10 border border-cyan-500/20 flex items-center justify-center shrink-0 p-1.5">
+        <div style={boxStyle} className="rounded-xl bg-slate-900/5 dark:bg-white/10 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0 p-1.5">
           <svg viewBox="0 0 24 24" className="w-full h-full" fill="none">
-            <path d="M12 2L19 7v10l-7 5-7-5V7l7-5z" stroke="#06B6D4" strokeWidth="1.8" strokeLinejoin="round" />
-            <path d="M12 6l4 3v6l-4 3-4-3V9l4-3z" fill="#06B6D4" fillOpacity="0.25" stroke="#06B6D4" strokeWidth="1.4" />
-            <circle cx="12" cy="12" r="1.8" fill="#06B6D4" />
+            <path d="M12 2.5L4.5 7v10L12 21.5 19.5 17V7L12 2.5z" fill="#0F172A" />
+            <path d="M12 5.5l4.2 3.2-4.2 2.5-4.2-2.5L12 5.5zM7.8 11.2l4.2 2.5 4.2-2.5M7.8 14.5l4.2 2.5 4.2-2.5" stroke="#38BDF8" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
         </div>
       );
@@ -110,6 +224,30 @@ export default function ProviderLogo({ providerId, size = 36 }) {
         </div>
       );
 
+    case 'mysql':
+      return (
+        <div style={boxStyle} className="rounded-xl bg-sky-500/10 border border-sky-500/20 flex items-center justify-center shrink-0 p-1.5">
+          <svg viewBox="0 0 24 24" className="w-full h-full">
+            <ellipse cx="12" cy="6.5" rx="7.5" ry="3" fill="#00758F" fillOpacity="0.2" stroke="#00758F" strokeWidth="1.6" />
+            <path d="M4.5 6.5v11c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3v-11" stroke="#00758F" strokeWidth="1.6" fill="none" />
+            <path d="M4.5 12c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3" stroke="#F29111" strokeWidth="1.6" fill="none" />
+          </svg>
+        </div>
+      );
+
+    case 'n8n':
+      return (
+        <div style={boxStyle} className="rounded-xl bg-rose-500/10 border border-rose-500/20 flex items-center justify-center shrink-0 p-1.5">
+          <svg viewBox="0 0 24 24" className="w-full h-full">
+            <circle cx="6" cy="12" r="2.2" fill="#EA4B71" />
+            <circle cx="12" cy="7" r="2.2" fill="#EA4B71" />
+            <circle cx="18" cy="12" r="2.2" fill="#EA4B71" />
+            <circle cx="12" cy="17" r="2.2" fill="#EA4B71" />
+            <path d="M8 10.5l2.5-2M13.5 8.5l2.5 2M8 13.5l2.5 2M13.5 15.5l2.5-2" stroke="#EA4B71" strokeWidth="1.5" strokeLinecap="round" />
+          </svg>
+        </div>
+      );
+
     case 'gemini':
     case 'gemini_embed':
       return (
@@ -131,9 +269,8 @@ export default function ProviderLogo({ providerId, size = 36 }) {
     case 'openai_embed':
       return (
         <div style={boxStyle} className="rounded-xl bg-slate-900/5 dark:bg-white/10 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0 p-1.5">
-          <svg viewBox="0 0 24 24" className="w-full h-full text-slate-900 dark:text-white" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M12 3a4.5 4.5 0 0 1 4.2 3 4.5 4.5 0 0 1 2.8 6.2 4.5 4.5 0 0 1-1.5 6.3 4.5 4.5 0 0 1-6.2 2.5A4.5 4.5 0 0 1 5.5 18a4.5 4.5 0 0 1-1.5-6.3A4.5 4.5 0 0 1 7.8 6 4.5 4.5 0 0 1 12 3z" />
-            <circle cx="12" cy="12" r="2.5" />
+          <svg viewBox="0 0 24 24" className="w-full h-full text-slate-900 dark:text-white" fill="currentColor">
+            <path d="M22.28 9.82a5.98 5.98 0 0 0-.52-4.91 6.05 6.05 0 0 0-6.51-2.9A6.07 6.07 0 0 0 4.98 4.18a5.98 5.98 0 0 0-4 2.9 6.05 6.05 0 0 0 .74 7.1 5.98 5.98 0 0 0 .51 4.91 6.05 6.05 0 0 0 6.51 2.9A5.98 5.98 0 0 0 13.26 24a6.06 6.06 0 0 0 5.77-4.21 5.99 5.99 0 0 0 4-2.9 6.06 6.06 0 0 0-.75-7.07zM13.26 22.43a4.48 4.48 0 0 1-2.88-1.04l.14-.08 4.78-2.76a.79.79 0 0 0 .39-.68v-6.74l2.02 1.17a.07.07 0 0 1 .04.06v5.58a4.5 4.5 0 0 1-4.49 4.49zM3.6 18.3a4.47 4.47 0 0 1-.54-3.01l.14.08 4.78 2.76a.77.77 0 0 0 .78 0l5.84-3.37v2.33a.08.08 0 0 1-.03.06L9.74 19.95a4.5 4.5 0 0 1-6.14-1.65zM2.34 7.9a4.49 4.49 0 0 1 2.37-1.97V11.6a.77.77 0 0 0 .39.68l5.81 3.35-2.02 1.17a.08.08 0 0 1-.07 0l-4.83-2.79A4.5 4.5 0 0 1 2.34 7.9zm16.6 3.86L13.1 8.36l2.02-1.16a.08.08 0 0 1 .07 0l4.83 2.79a4.49 4.49 0 0 1-.68 8.1v-5.68a.79.79 0 0 0-.4-.65zm2.01-3.02l-.14-.08-4.77-2.78a.78.78 0 0 0-.79 0L9.41 9.23V6.9a.07.07 0 0 1 .03-.06l4.83-2.79a4.5 4.5 0 0 1 6.68 4.66zM8.31 12.86l-2.02-1.16a.08.08 0 0 1-.04-.06V6.07a4.5 4.5 0 0 1 7.38-3.45l-.14.08-4.78 2.76a.79.79 0 0 0-.4.68v6.72zm1.1-2.37L12 9l2.6 1.5v3L12 15l-2.6-1.5v-3z" />
           </svg>
         </div>
       );

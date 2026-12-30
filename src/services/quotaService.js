@@ -4,7 +4,7 @@
  * and proactively triggers n8n Webhook alerts for Microsoft Teams.
  */
 
-import { getProxiedUrl } from './n8nApi.js';
+import { getBackendBaseUrl } from './hostingerAuthService.js';
 
 const QUOTA_CONFIG_KEY = 'tgh_quota_config';
 const QUOTA_ALERTS_HISTORY_KEY = 'tgh_quota_alerts_history';
@@ -19,6 +19,22 @@ export const DEFAULT_QUOTA_CONFIG = {
   alertsEnabled: true,
 };
 
+export function resolveTenantAlertWebhookUrl(explicitUrl = '') {
+  const cleaned = String(explicitUrl || '').trim();
+  const isDefaultUrl = !cleaned || cleaned === DEFAULT_QUOTA_CONFIG.teamsWebhookUrl;
+  if (!isDefaultUrl) return cleaned;
+  try {
+    const raw = localStorage.getItem('tgh_hostinger_user_session');
+    const parsed = raw ? JSON.parse(raw) : null;
+    const u = parsed?.user;
+    if (u && Number(u.tenant_id || 1) > 1 && u.company_name) {
+      const slug = String(u.company_name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'tenant';
+      return `https://n8n.srv1901759.hstgr.cloud/webhook/${slug}-quota-alert`;
+    }
+  } catch {}
+  return DEFAULT_QUOTA_CONFIG.teamsWebhookUrl;
+}
+
 /**
  * Retrieves saved quota configuration from localStorage
  */
@@ -26,12 +42,20 @@ export function getQuotaConfig() {
   try {
     const saved = localStorage.getItem(QUOTA_CONFIG_KEY);
     if (saved) {
-      return { ...DEFAULT_QUOTA_CONFIG, ...JSON.parse(saved) };
+      const parsed = JSON.parse(saved);
+      return {
+        ...DEFAULT_QUOTA_CONFIG,
+        ...parsed,
+        teamsWebhookUrl: resolveTenantAlertWebhookUrl(parsed.teamsWebhookUrl),
+      };
     }
   } catch (e) {
     console.error('Failed to parse quota config:', e);
   }
-  return DEFAULT_QUOTA_CONFIG;
+  return {
+    ...DEFAULT_QUOTA_CONFIG,
+    teamsWebhookUrl: resolveTenantAlertWebhookUrl(),
+  };
 }
 
 /**
@@ -227,8 +251,11 @@ export function markAlertSent(employeeName) {
 /**
  * Dispatches Quota Exceeded alert payload to n8n Webhook
  */
-export async function dispatchTeamsQuotaAlert(alertData, webhookUrl = DEFAULT_QUOTA_CONFIG.teamsWebhookUrl) {
-  const targetUrl = getProxiedUrl(webhookUrl);
+export async function dispatchTeamsQuotaAlert(alertData, webhookUrl = '') {
+  const targetUrl = resolveTenantAlertWebhookUrl(webhookUrl);
+  const backendBase = getBackendBaseUrl();
+  const sep = backendBase.includes('?') ? '&' : '?';
+  const proxyUrl = `${backendBase}${sep}action=n8n-quota-alert`;
 
   const payload = {
     event: 'QUOTA_EXCEEDED',
@@ -251,13 +278,13 @@ export async function dispatchTeamsQuotaAlert(alertData, webhookUrl = DEFAULT_QU
   };
 
   try {
-    const response = await fetch(targetUrl, {
+    const response = await fetch(proxyUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'Accept': 'application/json',
       },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ webhook_url: targetUrl, payload }),
     });
 
     const isSuccess = response.ok;
@@ -292,7 +319,10 @@ export async function dispatchTeamsQuotaAlert(alertData, webhookUrl = DEFAULT_QU
  * when an Admin resets their daily quota.
  */
 export async function dispatchTeamsQuotaResetNotification(resetData, webhookUrl = DEFAULT_QUOTA_CONFIG.teamsWebhookUrl) {
-  const targetUrl = getProxiedUrl(webhookUrl);
+  const targetUrl = resolveTenantAlertWebhookUrl(webhookUrl);
+  const backendBase = getBackendBaseUrl();
+  const sep = backendBase.includes('?') ? '&' : '?';
+  const proxyUrl = `${backendBase}${sep}action=n8n-quota-alert`;
   const empName = String(resetData?.employeeName || '').trim();
   const empEmail = String(resetData?.employeeEmail || '').trim();
   const queryLimit = Number(resetData?.queryLimit || DEFAULT_QUOTA_CONFIG.dailyMessageLimit);
@@ -320,13 +350,13 @@ export async function dispatchTeamsQuotaResetNotification(resetData, webhookUrl 
   };
 
   try {
-    const response = await fetch(targetUrl, {
+    const response = await fetch(proxyUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'Accept': 'application/json',
       },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ webhook_url: targetUrl, payload }),
     });
 
     const isSuccess = response.ok;

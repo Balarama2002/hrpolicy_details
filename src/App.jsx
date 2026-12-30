@@ -7,6 +7,7 @@ import SearchTrendChart from './components/SearchTrendChart';
 import TokenAnalyticsChart from './components/TokenAnalyticsChart';
 import ResolutionPieChart from './components/ResolutionPieChart';
 import TopTokenUsersCard from './components/TopTokenUsersCard';
+import SemanticCacheRoiCard from './components/SemanticCacheRoiCard';
 import AuditLogTable from './components/AuditLogTable';
 import QueryDetailModal from './components/QueryDetailModal';
 import TokenAccuracyExplainer from './components/TokenAccuracyExplainer';
@@ -1034,6 +1035,11 @@ export default function App() {
             theme={theme} 
           />
         </div>
+
+        {/* Semantic Cache ROI & Accuracy Proof (Admin & HR only) */}
+        {canViewOrgAnalytics && (
+          <SemanticCacheRoiCard logs={filteredLogs} />
+        )}
 
         {/* 6. Query & Execution Audit Log Table */}
         <AuditLogTable 

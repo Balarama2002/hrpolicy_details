@@ -79,6 +79,84 @@ const PROVIDER_CATALOG = {
           ],
         },
       },
+      {
+        id: 'onedrive',
+        name: 'Microsoft OneDrive',
+        category: 'source_drive',
+        badge: 'Microsoft 365',
+        description: 'Sync HR policy documents directly from OneDrive for Business',
+        authModes: [{ value: 'oauth2', label: 'Microsoft Graph OAuth2' }],
+        fieldsByAuthMode: {
+          oauth2: [
+            { key: 'target_resource', label: 'Root Folder Path / ID (Optional)', placeholder: 'Defaults to root', defaultValue: 'root', required: false },
+            { key: 'tenantId', label: 'Azure Tenant ID *', placeholder: 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx', required: true },
+            { key: 'clientId', label: 'Azure App Client ID *', placeholder: 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx', required: true },
+            { key: 'clientSecret', label: 'Azure App Client Secret *', placeholder: '••••••••••••', type: 'password', required: true },
+          ],
+        },
+      },
+      {
+        id: 'dropbox',
+        name: 'Dropbox',
+        category: 'source_drive',
+        badge: 'Cloud Storage',
+        description: 'Connect Dropbox Business folders for automated policy indexing',
+        authModes: [{ value: 'oauth2', label: 'Dropbox Access / Refresh Token' }],
+        fieldsByAuthMode: {
+          oauth2: [
+            { key: 'target_resource', label: 'Folder Path (Optional)', placeholder: 'e.g. /HR Policies', required: false },
+            { key: 'clientId', label: 'Dropbox App Key (Optional)', placeholder: 'xxxxxxxxxxxxxxx', required: false },
+            { key: 'secret', label: 'Dropbox Access / Refresh Token *', placeholder: 'sl.xxxx...', type: 'password', required: true },
+          ],
+        },
+      },
+      {
+        id: 'box',
+        name: 'Box',
+        category: 'source_drive',
+        badge: 'Enterprise Content',
+        description: 'Index corporate policy libraries stored in Box',
+        authModes: [{ value: 'oauth2', label: 'Box OAuth2 / Developer Token' }],
+        fieldsByAuthMode: {
+          oauth2: [
+            { key: 'target_resource', label: 'Root Folder ID (Optional)', placeholder: '0 for All Files', defaultValue: '0', required: false },
+            { key: 'clientId', label: 'Box Client ID (Optional)', placeholder: 'xxxxxxxx', required: false },
+            { key: 'secret', label: 'Box Access / Developer Token *', placeholder: '••••••••••••', type: 'password', required: true },
+          ],
+        },
+      },
+      {
+        id: 'sftp',
+        name: 'SFTP Server',
+        category: 'source_drive',
+        badge: 'File Transfer',
+        description: 'Pull policy PDFs and documents securely over SSH File Transfer Protocol',
+        authModes: [{ value: 'password', label: 'Host + Username / Password or Key' }],
+        fieldsByAuthMode: {
+          password: [
+            { key: 'host', label: 'SFTP Hostname *', placeholder: 'sftp.company.com', required: true },
+            { key: 'port', label: 'Port', placeholder: '22', defaultValue: '22', required: false },
+            { key: 'username', label: 'Username *', placeholder: 'hr_sync', required: true },
+            { key: 'secret', label: 'Password / Private Key *', placeholder: '••••••••••••', type: 'password', required: true },
+            { key: 'target_resource', label: 'Remote Directory Path *', placeholder: '/uploads/hr-policies', required: true },
+          ],
+        },
+      },
+      {
+        id: 'azure_blob',
+        name: 'Azure Blob Storage',
+        category: 'source_drive',
+        badge: 'Object Storage',
+        description: 'Connect Azure Storage containers for enterprise policy ingestion',
+        authModes: [{ value: 'sas_or_key', label: 'Storage Account Key / SAS Token' }],
+        fieldsByAuthMode: {
+          sas_or_key: [
+            { key: 'accountName', label: 'Storage Account Name *', placeholder: 'companyhrstorage', required: true },
+            { key: 'target_resource', label: 'Container Name & Prefix *', placeholder: 'hr-policies/2026/', required: true },
+            { key: 'secret', label: 'Account Key or SAS Token *', placeholder: '••••••••••••', type: 'password', required: true },
+          ],
+        },
+      },
     ],
   },
   channel: {
@@ -489,6 +567,35 @@ const PROVIDER_CATALOG = {
               ],
             },
           },
+          {
+            id: 'zendesk',
+            name: 'Zendesk',
+            category: 'itsm',
+            badge: 'Support / ITSM',
+            description: 'Create and sync employee HR & IT support tickets in Zendesk',
+            authModes: [{ value: 'api_token', label: 'Zendesk API Token' }],
+            fieldsByAuthMode: {
+              api_token: [
+                { key: 'target_resource', label: 'Zendesk Subdomain URL *', placeholder: 'https://company.zendesk.com', required: true },
+                { key: 'email', label: 'Zendesk Agent Email *', placeholder: 'admin@company.com', required: true },
+                { key: 'secret', label: 'Zendesk API Token *', placeholder: '••••••••', type: 'password', required: true },
+              ],
+            },
+          },
+          {
+            id: 'freshdesk',
+            name: 'Freshdesk',
+            category: 'itsm',
+            badge: 'Helpdesk',
+            description: 'Automate employee support ticket creation and updates in Freshdesk',
+            authModes: [{ value: 'api_key', label: 'Freshdesk API Key' }],
+            fieldsByAuthMode: {
+              api_key: [
+                { key: 'target_resource', label: 'Freshdesk Domain URL *', placeholder: 'https://company.freshdesk.com', required: true },
+                { key: 'secret', label: 'Freshdesk API Key *', placeholder: '••••••••', type: 'password', required: true },
+              ],
+            },
+          },
         ],
       },
       {
@@ -524,6 +631,67 @@ const PROVIDER_CATALOG = {
               ],
             },
           },
+          {
+            id: 'bamboohr',
+            name: 'BambooHR',
+            category: 'hrms',
+            badge: 'HRIS / Leave',
+            description: 'Sync employee directory, time-off balances, and org roles from BambooHR',
+            authModes: [{ value: 'api_key', label: 'BambooHR API Key' }],
+            fieldsByAuthMode: {
+              api_key: [
+                { key: 'target_resource', label: 'BambooHR Subdomain *', placeholder: 'https://company.bamboohr.com', required: true },
+                { key: 'secret', label: 'BambooHR API Key *', placeholder: '••••••••', type: 'password', required: true },
+              ],
+            },
+          },
+          {
+            id: 'oracle_hcm',
+            name: 'Oracle HCM Cloud',
+            category: 'hrms',
+            badge: 'Enterprise HCM',
+            description: 'Connect Oracle Fusion Cloud HCM for workforce, absence, and payroll data',
+            authModes: [{ value: 'basic_auth', label: 'REST API Credentials' }],
+            fieldsByAuthMode: {
+              basic_auth: [
+                { key: 'target_resource', label: 'Oracle HCM Base URL *', placeholder: 'https://xxxx.fa.us2.oraclecloud.com', required: true },
+                { key: 'username', label: 'Integration Username *', placeholder: 'hcm_integration', required: true },
+                { key: 'secret', label: 'Password / OAuth Token *', placeholder: '••••••••', type: 'password', required: true },
+              ],
+            },
+          },
+          {
+            id: 'sap_successfactors',
+            name: 'SAP SuccessFactors',
+            category: 'hrms',
+            badge: 'Enterprise HCM',
+            description: 'Integrate employee records and time-off policies from SAP SuccessFactors',
+            authModes: [{ value: 'oauth2', label: 'OData API Credentials' }],
+            fieldsByAuthMode: {
+              oauth2: [
+                { key: 'target_resource', label: 'SuccessFactors API URL *', placeholder: 'https://api.successfactors.com', required: true },
+                { key: 'companyId', label: 'Company ID *', placeholder: 'COMPANY_ID', required: true },
+                { key: 'username', label: 'API Username *', placeholder: 'sfapi_user', required: true },
+                { key: 'secret', label: 'API Password / OAuth Secret *', placeholder: '••••••••', type: 'password', required: true },
+              ],
+            },
+          },
+          {
+            id: 'workday',
+            name: 'Workday',
+            category: 'hrms',
+            badge: 'Enterprise HCM',
+            description: 'Connect Workday HCM for employee profiles, leave, and org hierarchy',
+            authModes: [{ value: 'oauth2', label: 'Workday OAuth2 / ISU' }],
+            fieldsByAuthMode: {
+              oauth2: [
+                { key: 'target_resource', label: 'Workday Tenant URL *', placeholder: 'https://wd2-impl-services1.workday.com', required: true },
+                { key: 'tenantName', label: 'Workday Tenant Name *', placeholder: 'company_pt1', required: true },
+                { key: 'clientId', label: 'API Client ID *', placeholder: 'xxxxxxxx', required: true },
+                { key: 'secret', label: 'Client Secret / Refresh Token *', placeholder: '••••••••', type: 'password', required: true },
+              ],
+            },
+          },
         ],
       },
     ],
@@ -531,7 +699,7 @@ const PROVIDER_CATALOG = {
 };
 
 export default function ConnectorHubPage({ mode = 'source_drive' }) {
-  const { user, listConnectors, saveConnector, deleteConnector, syncConnector, browseConnectorFiles, syncSelectedFiles, deployWorkspace, startGoogleOAuth, startMicrosoftOAuth, listSlackChannels, saveSlackChannel, listProviderModels } = useAuth();
+  const { user, listConnectors, saveConnector, deleteConnector, syncConnector, browseConnectorFiles, syncSelectedFiles, deployWorkspace, startGoogleOAuth, startMicrosoftOAuth, listSlackChannels, saveSlackChannel, listProviderModels, getTenantSettings, updateTenantBranding } = useAuth();
   const tenantId = Number(user?.tenant_id || 1);
   const companyName = user?.company_name || 'TechyGeekHub';
   const cleanCompanyPrefix = companyName.trim().replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
@@ -579,6 +747,12 @@ export default function ConnectorHubPage({ mode = 'source_drive' }) {
   const [isSavingSlackChannel, setIsSavingSlackChannel] = useState(false);
   const [liveModels, setLiveModels] = useState([]);
   const [isLoadingLiveModels, setIsLoadingLiveModels] = useState(false);
+  const [llmRouting, setLlmRouting] = useState({
+    primary_model: '',
+    fallback_model: '',
+    use_primary_as_fallback: false,
+    saving: false,
+  });
   const [deploySelection, setDeploySelection] = useState({
     source_drive: [],
     vector_db: null,
@@ -587,6 +761,46 @@ export default function ConnectorHubPage({ mode = 'source_drive' }) {
     channel: [],
     itsm: null,
   });
+
+  const connectedLlms = useMemo(
+    () => allTenantConnectors.filter((c) => c.category === 'llm' && (c.target_resource || c.config_summary)),
+    [allTenantConnectors]
+  );
+
+  useEffect(() => {
+    if (mode !== 'ai_vector' || typeof getTenantSettings !== 'function') return;
+    getTenantSettings(tenantId)
+      .then((res) => {
+        const t = res?.tenant || res;
+        if (!t) return;
+        setLlmRouting((prev) => ({
+          ...prev,
+          primary_model: t.primary_model || '',
+          fallback_model: t.fallback_model || '',
+          use_primary_as_fallback: Boolean(t.use_primary_as_fallback),
+        }));
+      })
+      .catch(() => {});
+  }, [mode, tenantId, getTenantSettings]);
+
+  const handleSaveLlmRouting = async (patch) => {
+    const next = { ...llmRouting, ...patch };
+    if (next.use_primary_as_fallback) {
+      next.fallback_model = next.primary_model;
+    }
+    setLlmRouting({ ...next, saving: true });
+    try {
+      await updateTenantBranding?.({
+        id: tenantId,
+        company_name: companyName,
+        primary_model: next.primary_model,
+        fallback_model: next.fallback_model,
+        use_primary_as_fallback: next.use_primary_as_fallback,
+      });
+    } finally {
+      setLlmRouting((prev) => ({ ...prev, saving: false }));
+    }
+  };
 
   const allowedCategories = useMemo(() => {
     if (mode === 'ai_vector') return new Set(['vector_db', 'llm', 'embedding']);
@@ -1266,6 +1480,85 @@ export default function ConnectorHubPage({ mode = 'source_drive' }) {
                   {section.heading}
                 </h3>
               </div>
+              {section.heading === 'LLM Model Providers' && (
+                <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-bold text-slate-900 dark:text-white">
+                        Primary &amp; Fallback Model Routing
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Auto-synced to Workspace Settings. Select from your connected LLM providers below.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={llmRouting.saving}
+                      onClick={() => handleSaveLlmRouting({ use_primary_as_fallback: !llmRouting.use_primary_as_fallback })}
+                      className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                    >
+                      <span
+                        className={`w-8 h-4 rounded-full p-0.5 transition-colors flex items-center ${
+                          llmRouting.use_primary_as_fallback ? 'bg-indigo-600 justify-end' : 'bg-slate-300 dark:bg-slate-700 justify-start'
+                        }`}
+                      >
+                        <span className="w-3 h-3 rounded-full bg-white shadow-xs" />
+                      </span>
+                      <span>Use Primary Model as Fallback</span>
+                    </button>
+                  </div>
+
+                  {connectedLlms.length === 0 ? (
+                    <div className="text-[11px] text-amber-600 dark:text-amber-400 font-medium">
+                      Connect an LLM provider card below first to choose your Primary and Fallback models.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[10px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400 mb-1">
+                          Primary LLM Model
+                        </label>
+                        <select
+                          value={llmRouting.primary_model || ''}
+                          onChange={(e) => handleSaveLlmRouting({ primary_model: e.target.value })}
+                          className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+                        >
+                          <option value="">Select connected Primary model...</option>
+                          {connectedLlms.map((c) => {
+                            const modelVal = c.target_resource || c.config_summary || c.provider;
+                            return (
+                              <option key={c.id} value={modelVal}>
+                                {c.provider.toUpperCase()} — {modelVal}
+                              </option>
+                            );
+                          })}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400 mb-1">
+                          Fallback LLM Model {llmRouting.use_primary_as_fallback ? '(Same as Primary)' : ''}
+                        </label>
+                        <select
+                          value={llmRouting.use_primary_as_fallback ? (llmRouting.primary_model || '') : (llmRouting.fallback_model || '')}
+                          disabled={llmRouting.use_primary_as_fallback}
+                          onChange={(e) => handleSaveLlmRouting({ fallback_model: e.target.value })}
+                          className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 disabled:opacity-60"
+                        >
+                          <option value="">Select connected Fallback model...</option>
+                          {connectedLlms.map((c) => {
+                            const modelVal = c.target_resource || c.config_summary || c.provider;
+                            return (
+                              <option key={c.id} value={modelVal}>
+                                {c.provider.toUpperCase()} — {modelVal}
+                              </option>
+                            );
+                          })}
+                        </select>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
               {renderProviderGrid(section.providers)}
             </div>
           ))}

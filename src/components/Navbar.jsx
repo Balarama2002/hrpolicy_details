@@ -17,7 +17,10 @@ import {
   Briefcase,
   Ticket,
   ChevronDown,
-  Plug
+  Plug,
+  BookOpen,
+  Settings,
+  Monitor
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import UserQuotaIndicator from './UserQuotaIndicator';
@@ -29,18 +32,24 @@ export default function Navbar({
   activePage = 'analytics',
   onSelectPage,
   theme, 
+  themeMode = 'light',
   onToggleTheme,
   logs = [] 
 }) {
   const isDark = theme === 'dark';
   const { user, signOut, isAdmin, isHR, isSuperAdmin } = useAuth();
   const [isConnectorsOpen, setIsConnectorsOpen] = useState(false);
+  const [isProfileOpen, setIsProfileOpen] = useState(false);
   const connectorsMenuRef = useRef(null);
+  const profileMenuRef = useRef(null);
 
   useEffect(() => {
     const handleClickOutside = (e) => {
       if (connectorsMenuRef.current && !connectorsMenuRef.current.contains(e.target)) {
         setIsConnectorsOpen(false);
+      }
+      if (profileMenuRef.current && !profileMenuRef.current.contains(e.target)) {
+        setIsProfileOpen(false);
       }
     };
     document.addEventListener('mousedown', handleClickOutside);
@@ -57,6 +66,8 @@ export default function Navbar({
 
   const displayName = user?.user_metadata?.full_name || user?.full_name || user?.email?.split('@')[0] || 'User';
   const initial = (displayName[0] || 'U').toUpperCase();
+  const hour = new Date().getHours();
+  const timeGreeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
 
   return (
     <header className="bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 sticky top-0 z-40 transition-colors duration-200 shadow-sm dark:shadow-none">
@@ -65,15 +76,25 @@ export default function Navbar({
           
           {/* Left: Branding & Role Badge */}
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-500 flex items-center justify-center shadow-lg shadow-blue-500/20 ring-1 ring-white/10 shrink-0">
-              <Bot className="w-5 h-5 text-white" />
-            </div>
+            {user?.logo_url ? (
+              <img
+                key="nav-logo-img"
+                src={user.logo_url}
+                alt={user?.company_name || 'Company Logo'}
+                className="w-10 h-10 rounded-xl object-contain bg-white border border-slate-200 dark:border-slate-700 p-1 shadow-sm shrink-0"
+              />
+            ) : (
+              <div key="nav-logo-fallback" className="w-10 h-10 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-500 flex items-center justify-center shadow-lg shadow-blue-500/20 ring-1 ring-white/10 shrink-0">
+                <Bot className="w-5 h-5 text-white" />
+              </div>
+            )}
             <div>
               <div className="flex items-center gap-2 whitespace-nowrap">
                 <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white tracking-tight whitespace-nowrap">
-                  {user?.company_name
-                    ? `${user.company_name} HR Companion`
-                    : 'HR Companion'}
+                  {user?.bot_display_name ||
+                    (user?.company_name
+                      ? `${user.company_name} HR Companion`
+                      : 'HR Companion')}
                 </h1>
                 {isSuperAdmin ? (
                   <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 border border-indigo-500/30 whitespace-nowrap shrink-0">
@@ -105,6 +126,7 @@ export default function Navbar({
                 {[
                   { id: 'analytics', label: 'Analytics', icon: BarChart3 },
                   { id: 'jira_tickets', label: 'JIRA Tickets', icon: Ticket },
+                  { id: 'policy_gaps', label: 'Policy Gaps', icon: BookOpen },
                 ].map((tab) => {
                   const Icon = tab.icon;
                   const active = activePage === tab.id;
@@ -197,7 +219,7 @@ export default function Navbar({
             )}
           </div>
 
-          {/* Right: Actions, Theme Toggle, Admin Portal, User Profile */}
+          {/* Right: Admin Portal & Profile Dropdown */}
           <div className="flex items-center gap-2 sm:gap-3">
 
             {/* Admin Portal Button (Strictly Visible to Admin Only) */}
@@ -213,20 +235,6 @@ export default function Navbar({
               </button>
             )}
 
-            {/* Dark / Light Theme Toggle */}
-            <button
-              onClick={onToggleTheme}
-              className="p-2 text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white bg-slate-100 hover:bg-slate-200 dark:bg-slate-800/80 dark:hover:bg-slate-700 rounded-lg border border-slate-200 dark:border-slate-700 transition-all shadow-sm active:scale-95 flex items-center justify-center group cursor-pointer"
-              title={isDark ? "Switch to Light Mode" : "Switch to Dark Mode"}
-              aria-label="Toggle theme"
-            >
-              {isDark ? (
-                <Sun className="w-4 h-4 text-amber-400 transition-transform group-hover:rotate-45" />
-              ) : (
-                <Moon className="w-4 h-4 text-indigo-600 transition-transform group-hover:-rotate-12" />
-              )}
-            </button>
-
             {/* User Daily Quota Indicator (Visible to Employees & Technical Staff) */}
             {!isAdmin && !isHR && user && (
               <UserQuotaIndicator 
@@ -236,14 +244,16 @@ export default function Navbar({
               />
             )}
 
-            {/* User Profile & Sign Out */}
+            {/* User Profile Dropdown (Greeting, Settings, Theme: Light/Dark/System, Sign Out) */}
             {user && (
-              <div className="flex items-center gap-2 pl-2 border-l border-slate-200 dark:border-slate-800">
-                <div 
-                  className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-xs"
-                  title={`Logged in as ${user.email} (${user.role || 'technical'})`}
+              <div className="relative pl-2 border-l border-slate-200 dark:border-slate-800" ref={profileMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setIsProfileOpen((prev) => !prev)}
+                  className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200/80 dark:bg-slate-800/80 dark:hover:bg-slate-700/80 border border-slate-200 dark:border-slate-700 text-xs transition-all cursor-pointer"
+                  title={`${timeGreeting}, ${displayName}`}
                 >
-                  <div className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold text-white ${
+                  <div className={`w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-bold text-white shrink-0 ${
                     isAdmin 
                       ? 'bg-gradient-to-tr from-purple-600 to-indigo-600' 
                       : isHR
@@ -252,17 +262,92 @@ export default function Navbar({
                   }`}>
                     {initial}
                   </div>
-                  <span className="hidden md:inline font-medium text-slate-700 dark:text-slate-200 max-w-[130px] truncate">
+                  <span className="hidden md:inline font-medium text-slate-700 dark:text-slate-200 max-w-[140px] truncate">
                     {displayName}
                   </span>
-                </div>
-                <button
-                  onClick={signOut}
-                  className="p-2 text-slate-500 hover:text-rose-600 dark:text-slate-400 dark:hover:text-rose-400 bg-slate-100 hover:bg-rose-50 dark:bg-slate-800/80 dark:hover:bg-rose-500/10 rounded-lg border border-slate-200 dark:border-slate-700 transition-all shadow-sm active:scale-95 cursor-pointer"
-                  title="Sign Out"
-                >
-                  <LogOut className="w-4 h-4" />
+                  <ChevronDown className={`w-3.5 h-3.5 text-slate-400 transition-transform ${isProfileOpen ? 'rotate-180' : ''}`} />
                 </button>
+
+                {isProfileOpen && (
+                  <div className="absolute right-0 mt-2 w-68 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl p-2 z-50 animate-fadeIn">
+                    {/* Time-based Greeting & Account Info */}
+                    <div className="px-3 py-2.5 border-b border-slate-100 dark:border-slate-800 mb-1.5">
+                      <div className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+                        {timeGreeting}, {displayName.split(' ')[0]}
+                      </div>
+                      <div className="text-xs font-bold text-slate-900 dark:text-white truncate mt-0.5">
+                        {displayName}
+                      </div>
+                      <div className="text-[10px] font-mono text-slate-400 truncate">
+                        {user.email}
+                      </div>
+                    </div>
+
+                    {/* Settings (Admin & Super Admin) */}
+                    {isAdmin && typeof onSelectPage === 'function' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsProfileOpen(false);
+                          onSelectPage('settings');
+                        }}
+                        className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer mb-1 ${
+                          activePage === 'settings'
+                            ? 'bg-indigo-500/10 text-indigo-600 dark:text-indigo-300'
+                            : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <Settings className="w-4 h-4 text-slate-400" />
+                        <span>Settings</span>
+                      </button>
+                    )}
+
+                    {/* Theme Selector: Light / Dark / System */}
+                    <div className="px-3 py-2 border-t border-b border-slate-100 dark:border-slate-800 my-1">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
+                        Theme
+                      </div>
+                      <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800">
+                        {[
+                          { id: 'light', label: 'Light', icon: Sun },
+                          { id: 'dark', label: 'Dark', icon: Moon },
+                          { id: 'system', label: 'System', icon: Monitor },
+                        ].map((opt) => {
+                          const Icon = opt.icon;
+                          const active = themeMode === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => onToggleTheme?.(opt.id)}
+                              className={`flex items-center justify-center gap-1 py-1.5 rounded-lg text-[11px] font-semibold transition-all cursor-pointer ${
+                                active
+                                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                              }`}
+                            >
+                              <Icon className="w-3 h-3" />
+                              <span>{opt.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Sign Out */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsProfileOpen(false);
+                        signOut();
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 transition-colors cursor-pointer mt-1"
+                    >
+                      <LogOut className="w-4 h-4" />
+                      <span>Sign Out</span>
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 

@@ -133,6 +133,25 @@ export function AuthProvider({ children }) {
     return await hostingerAuthService.bulkAddUsers(users, tenantId);
   }, []);
 
+  const testSandboxChat = useCallback(async (question, tenantId, userName, userEmail) => {
+    return await hostingerAuthService.testSandboxChat(question, tenantId, userName, userEmail);
+  }, []);
+
+  const updateUserBranding = useCallback((branding) => {
+    setUser((prev) => {
+      if (!prev) return prev;
+      const updated = {
+        ...prev,
+        company_name: branding.company_name ?? prev.company_name,
+        logo_url: branding.logo_url !== undefined ? branding.logo_url : prev.logo_url,
+        bot_display_name: branding.bot_display_name !== undefined ? branding.bot_display_name : prev.bot_display_name,
+        welcome_message: branding.welcome_message !== undefined ? branding.welcome_message : prev.welcome_message,
+      };
+      hostingerAuthService.setSession(updated, session?.token);
+      return updated;
+    });
+  }, [session?.token]);
+
   // Sign Out
   const signOut = useCallback(async () => {
     hostingerAuthService.clearSession();
@@ -146,21 +165,45 @@ export function AuthProvider({ children }) {
   }, []);
 
   const addUser = useCallback(async (userData) => {
-    return await hostingerAuthService.addUser(userData);
-  }, []);
+    const res = await hostingerAuthService.addUser(userData);
+    hostingerAuthService.logAdminAction({
+      tenant_id: userData?.tenant_id ?? user?.tenant_id ?? 1,
+      actor_email: user?.email || 'admin',
+      actor_name: user?.full_name || user?.name || 'Admin',
+      action_type: 'user_added',
+      target_resource: userData?.email || '',
+      after_value: userData?.role || 'technical',
+    }).catch(() => {});
+    return res;
+  }, [user]);
 
   const updateUserRole = useCallback(async (email, role) => {
     const res = await hostingerAuthService.updateUserRole(email, role);
-    // If updating current user's role, update state
     if (user && user.email === email) {
       setUser(prev => ({ ...prev, role }));
     }
+    hostingerAuthService.logAdminAction({
+      tenant_id: user?.tenant_id ?? 1,
+      actor_email: user?.email || 'admin',
+      actor_name: user?.full_name || user?.name || 'Admin',
+      action_type: 'role_updated',
+      target_resource: email,
+      after_value: role,
+    }).catch(() => {});
     return res;
   }, [user]);
 
   const deleteUser = useCallback(async (email) => {
-    return await hostingerAuthService.deleteUser(email);
-  }, []);
+    const res = await hostingerAuthService.deleteUser(email);
+    hostingerAuthService.logAdminAction({
+      tenant_id: user?.tenant_id ?? 1,
+      actor_email: user?.email || 'admin',
+      actor_name: user?.full_name || user?.name || 'Admin',
+      action_type: 'user_deleted',
+      target_resource: email,
+    }).catch(() => {});
+    return res;
+  }, [user]);
 
   const deleteAllUsers = useCallback(async (preserveEmail) => {
     return await hostingerAuthService.deleteAllUsers(preserveEmail);
@@ -181,6 +224,41 @@ export function AuthProvider({ children }) {
   const updateTenant = useCallback(async (tenantData) => {
     return await hostingerAuthService.updateTenant(tenantData);
   }, []);
+
+  const getTenantSettings = useCallback(async (tenantId) => {
+    return await hostingerAuthService.getTenantSettings(tenantId);
+  }, []);
+
+  const updateTenantBranding = useCallback(async (payload) => {
+    const res = await hostingerAuthService.updateTenantBranding(payload);
+    hostingerAuthService.logAdminAction({
+      tenant_id: payload?.id ?? user?.tenant_id ?? 1,
+      actor_email: user?.email || 'admin',
+      actor_name: user?.full_name || user?.name || 'Admin',
+      action_type: 'settings_branding_budget_updated',
+      target_resource: payload?.company_name || `tenant_${payload?.id || 1}`,
+      after_value: `primary=${payload?.primary_model || ''}, fallback=${payload?.fallback_model || ''}, tokens=${payload?.monthly_token_budget || ''}, usd=${payload?.monthly_dollar_budget || ''}`,
+    }).catch(() => {});
+    return res;
+  }, [user]);
+
+  const checkTenantBudget = useCallback(async (tenantId, monthlyTokens, monthlyCost) => {
+    return await hostingerAuthService.checkTenantBudget(tenantId, monthlyTokens, monthlyCost);
+  }, []);
+
+  const listAdminAuditLogs = useCallback(async (tenantId = 0) => {
+    return await hostingerAuthService.listAdminAuditLogs(tenantId);
+  }, []);
+
+  const logAdminAction = useCallback(async (payload) => {
+    const actorPayload = {
+      tenant_id: payload?.tenant_id ?? user?.tenant_id ?? 1,
+      actor_email: payload?.actor_email || user?.email || 'admin',
+      actor_name: payload?.actor_name || user?.full_name || user?.name || 'Admin',
+      ...payload,
+    };
+    return await hostingerAuthService.logAdminAction(actorPayload);
+  }, [user]);
 
   const updateTenantStatus = useCallback(async (id, status) => {
     return await hostingerAuthService.updateTenantStatus(id, status);
@@ -273,6 +351,8 @@ export function AuthProvider({ children }) {
     listUsers,
     addUser,
     bulkAddUsers,
+    testSandboxChat,
+    updateUserBranding,
     updateUserRole,
     deleteUser,
     deleteAllUsers,
@@ -280,6 +360,11 @@ export function AuthProvider({ children }) {
     listTenants,
     addTenant,
     updateTenant,
+    getTenantSettings,
+    updateTenantBranding,
+    checkTenantBudget,
+    listAdminAuditLogs,
+    logAdminAction,
     updateTenantStatus,
     deleteTenant,
     listConnectors,

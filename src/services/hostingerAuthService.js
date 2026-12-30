@@ -295,6 +295,17 @@ export const hostingerAuthService = {
   },
 
   /**
+   * SANDBOX: Tests tenant RAG VectorSearch directly from the UI
+   */
+  async testSandboxChat(question, tenantId = 1, userName = '', userEmail = '') {
+    return await requestApi('test-rag-chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question, tenant_id: tenantId, user_name: userName, user_email: userEmail }),
+    });
+  },
+
+  /**
    * MULTI-TENANT: Lists all onboarded customer organizations
    */
   async listTenants() {
@@ -325,6 +336,42 @@ export const hostingerAuthService = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(tenantData),
+    });
+  },
+
+  async getTenantSettings(tenantId = 1) {
+    return await requestApi('get-tenant-settings', { method: 'GET' }, { tenant_id: tenantId });
+  },
+
+  async updateTenantBranding(payload) {
+    return await requestApi('update-tenant-branding', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async checkTenantBudget(tenantId = 1, monthlyTokens = 0, monthlyCost = 0) {
+    return await requestApi('check-tenant-budget', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tenant_id: tenantId,
+        monthly_tokens: monthlyTokens,
+        monthly_cost: monthlyCost,
+      }),
+    });
+  },
+
+  async listAdminAuditLogs(tenantId = 0) {
+    return await requestApi('list-admin-audit-logs', { method: 'GET' }, tenantId ? { tenant_id: tenantId } : {});
+  },
+
+  async logAdminAction(payload) {
+    return await requestApi('log-admin-action', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
     });
   },
 

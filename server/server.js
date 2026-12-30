@@ -2732,8 +2732,33 @@ app.get('/api/oauth/google/callback', async (req, res) => {
 });
 
 // -----------------------------------------------------------------------------
-// N8N CORS PROXY (Enables seamless queries to n8n webhook without browser CORS)
+// N8N CORS PROXY (Allowlisted to configured n8n host & webhook/workflow paths)
 // -----------------------------------------------------------------------------
+function isAllowedProxyTarget(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl));
+  } catch {
+    return { allowed: false, reason: 'Invalid target URL' };
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return { allowed: false, reason: 'Unsupported protocol' };
+  }
+  const configuredFeedUrl = process.env.N8N_WEBHOOK_URL || 'https://n8n.srv1901759.hstgr.cloud/webhook/hr-agent-analytics-live';
+  let allowedHost = 'n8n.srv1901759.hstgr.cloud';
+  try {
+    allowedHost = new URL(configuredFeedUrl).hostname.toLowerCase();
+  } catch {}
+  if (parsed.hostname.toLowerCase() !== allowedHost) {
+    return { allowed: false, reason: 'Target host is not in allowlist' };
+  }
+  const pathname = parsed.pathname.replace(/\/+$/, '');
+  if (pathname.startsWith('/webhook/') || pathname.startsWith('/webhook-test/') || pathname === '/api/v1/workflows') {
+    return { allowed: true };
+  }
+  return { allowed: false, reason: 'Target path is not in allowlist' };
+}
+
 app.use('/api/proxy', async (req, res) => {
   try {
     const targetUrl = req.query.url;
@@ -2741,10 +2766,18 @@ app.use('/api/proxy', async (req, res) => {
       return res.status(400).json({ error: 'Missing target url parameter' });
     }
 
+    const check = isAllowedProxyTarget(targetUrl);
+    if (!check.allowed) {
+      console.warn(`[Proxy Blocked] reason="${check.reason}" url="${targetUrl}"`);
+      return res.status(403).json({ error: `Forbidden: ${check.reason}` });
+    }
+
     const headers = { ...req.headers };
     delete headers.host;
     delete headers.origin;
     delete headers.referer;
+    delete headers.cookie;
+    delete headers['x-auth-token'];
 
     const upstreamRes = await fetch(targetUrl, {
       method: req.method,

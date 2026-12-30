@@ -1,11 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import {
   Ticket, ExternalLink, Search, RefreshCw, Loader2,
-  CheckCircle2, Clock, AlertCircle, MessageSquare, Eye
+  CheckCircle2, Clock, AlertCircle, MessageSquare, Eye, Flame, Users
 } from 'lucide-react';
-import { getProxiedUrl } from '../../services/n8nApi';
-
-const JIRA_SYNC_WEBHOOK_URL = 'https://n8n.srv1901759.hstgr.cloud/webhook/sync-jira-ticket-status';
+import { getBackendBaseUrl } from '../../services/hostingerAuthService';
 
 function getStatusBadgeStyle(statusRaw = '') {
   const s = String(statusRaw || 'Open').trim().toLowerCase();
@@ -18,6 +16,28 @@ function getStatusBadgeStyle(statusRaw = '') {
   return 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/25';
 }
 
+const SLA_HOURS = 24;
+
+function getTicketSlaInfo(t) {
+  const s = String(t.jiraStatus || 'Open').trim().toLowerCase();
+  const isDone = s.includes('done') || s.includes('resolved') || s.includes('closed') || s.includes('complete');
+  const createdMs = new Date(t.createdAt).getTime();
+  if (Number.isNaN(createdMs)) {
+    return { ageHours: 0, ageLabel: '—', slaState: isDone ? 'done' : 'ok', isDone };
+  }
+  const endMs = isDone && t.jiraCommentUpdatedDate
+    ? Math.max(createdMs, new Date(t.jiraCommentUpdatedDate).getTime() || Date.now())
+    : Date.now();
+  const ageHours = Math.max(0, (endMs - createdMs) / 3600000);
+  const days = Math.floor(ageHours / 24);
+  const remH = Math.floor(ageHours % 24);
+  const ageLabel = days > 0 ? `${days}d ${remH}h` : `${Math.max(1, Math.round(ageHours))}h`;
+
+  if (isDone) return { ageHours, ageLabel, slaState: 'done', isDone: true };
+  if (ageHours >= SLA_HOURS) return { ageHours, ageLabel, slaState: 'breached', isDone: false };
+  if (ageHours >= 12) return { ageHours, ageLabel, slaState: 'at_risk', isDone: false };
+  return { ageHours, ageLabel, slaState: 'ok', isDone: false };
+}
 function formatDate(val) {
   if (!val) return '—';
   const d = new Date(val);
@@ -41,6 +61,7 @@ export default function JiraTicketsPage({ logs = [], onRefresh, onSelectTicket, 
   const ticketRows = useMemo(() => {
     return (logs || [])
       .filter((row) => Boolean(row.jiraNumber && String(row.jiraNumber).trim() !== ''))
+      .map((row) => ({ ...row, sla: getTicketSlaInfo(row) }))
       .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
   }, [logs]);
 
@@ -48,6 +69,7 @@ export default function JiraTicketsPage({ logs = [], onRefresh, onSelectTicket, 
     let openCount = 0;
     let inProgressCount = 0;
     let doneCount = 0;
+    let slaBreachedCount = 0;
     ticketRows.forEach((t) => {
       const s = String(t.jiraStatus || 'Open').toLowerCase();
       if (s.includes('done') || s.includes('resolved') || s.includes('closed') || s.includes('complete')) {
@@ -57,8 +79,11 @@ export default function JiraTicketsPage({ logs = [], onRefresh, onSelectTicket, 
       } else {
         openCount++;
       }
+      if (t.sla?.slaState === 'breached') {
+        slaBreachedCount++;
+      }
     });
-    return { total: ticketRows.length, openCount, inProgressCount, doneCount };
+    return { total: ticketRows.length, openCount, inProgressCount, doneCount, slaBreachedCount };
   }, [ticketRows]);
 
   const filteredTickets = useMemo(() => {
@@ -72,6 +97,9 @@ export default function JiraTicketsPage({ logs = [], onRefresh, onSelectTicket, 
         return false;
       }
       if (statusFilter === 'done' && !(s.includes('done') || s.includes('resolved') || s.includes('closed') || s.includes('complete'))) {
+        return false;
+      }
+      if (statusFilter === 'sla_breached' && t.sla?.slaState !== 'breached') {
         return false;
       }
       if (!q) return true;
@@ -92,8 +120,9 @@ export default function JiraTicketsPage({ logs = [], onRefresh, onSelectTicket, 
     setSyncMessage('');
     setSyncError('');
     try {
-      const url = getProxiedUrl(JIRA_SYNC_WEBHOOK_URL);
-      const res = await fetch(url, {
+      const base = getBackendBaseUrl();
+      const sep = base.includes('?') ? '&' : '?';
+      const res = await fetch(`${base}${sep}action=n8n-jira-sync`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ trigger: 'ui_manual_sync', timestamp: new Date().toISOString() }),
@@ -162,8 +191,26 @@ export default function JiraTicketsPage({ logs = [], onRefresh, onSelectTicket, 
         </div>
       )}
 
+      {counts.slaBreachedCount > 0 && (
+        <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/25 text-xs text-rose-700 dark:text-rose-300 font-medium flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Flame className="w-4 h-4 text-rose-500 shrink-0" />
+            <span>
+              <strong>SLA Breach Alert:</strong> {counts.slaBreachedCount} open ticket{counts.slaBreachedCount > 1 ? 's have' : ' has'} exceeded the 24-hour response SLA.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setStatusFilter('sla_breached')}
+            className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold shrink-0 cursor-pointer"
+          >
+            View Overdue Tickets
+          </button>
+        </div>
+      )}
+
       {/* Summary KPI Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
         <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm">
           <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Total Tickets</div>
           <div className="text-2xl font-extrabold text-slate-900 dark:text-white mt-1">{counts.total}</div>
@@ -186,6 +233,12 @@ export default function JiraTicketsPage({ logs = [], onRefresh, onSelectTicket, 
           </div>
           <div className="text-2xl font-extrabold text-slate-900 dark:text-white mt-1">{counts.doneCount}</div>
         </div>
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-rose-200/80 dark:border-rose-900/50 shadow-sm">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-rose-500 flex items-center gap-1">
+            <Flame className="w-3.5 h-3.5" /> SLA Breached (&gt;24h)
+          </div>
+          <div className="text-2xl font-extrabold text-rose-600 dark:text-rose-400 mt-1">{counts.slaBreachedCount}</div>
+        </div>
       </div>
 
       {/* Filters + Tickets Table */}
@@ -197,6 +250,7 @@ export default function JiraTicketsPage({ logs = [], onRefresh, onSelectTicket, 
               { id: 'open', label: `Open (${counts.openCount})` },
               { id: 'in_progress', label: `In Progress (${counts.inProgressCount})` },
               { id: 'done', label: `Done (${counts.doneCount})` },
+              { id: 'sla_breached', label: `SLA Breached (${counts.slaBreachedCount})` },
             ].map((pill) => (
               <button
                 key={pill.id}
@@ -234,7 +288,7 @@ export default function JiraTicketsPage({ logs = [], onRefresh, onSelectTicket, 
                 <th className="py-3 px-4 font-bold">Employee Query</th>
                 <th className="py-3 px-4 font-bold">Status</th>
                 <th className="py-3 px-4 font-bold">Latest HR / JIRA Comment</th>
-                <th className="py-3 px-4 font-bold">Created At</th>
+                <th className="py-3 px-4 font-bold">Age &amp; SLA</th>
                 <th className="py-3 px-4 font-bold text-right">Actions</th>
               </tr>
             </thead>
@@ -249,6 +303,7 @@ export default function JiraTicketsPage({ logs = [], onRefresh, onSelectTicket, 
                 filteredTickets.map((t) => {
                   const latestComment = t.latestJiraComment || '';
                   const totalComments = Array.isArray(t.jiraCommentsList) ? t.jiraCommentsList.length : 0;
+                  const watcherCount = Array.isArray(t.watchers) ? t.watchers.length : 0;
                   return (
                   <tr
                     key={`${t.id}_${t.jiraNumber}`}
@@ -256,20 +311,30 @@ export default function JiraTicketsPage({ logs = [], onRefresh, onSelectTicket, 
                     className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30 transition-colors align-middle cursor-pointer"
                   >
                     <td className="py-3.5 px-4 whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
-                      {t.jiraUrl ? (
-                        <a
-                          href={t.jiraUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20 font-mono font-bold hover:bg-amber-500/20 transition-colors"
-                        >
-                          <Ticket className="w-3 h-3" />
-                          <span>{t.jiraNumber}</span>
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
-                      ) : (
-                        <span className="font-mono font-bold text-slate-800 dark:text-slate-200">{t.jiraNumber}</span>
-                      )}
+                      <div className="flex items-center gap-1.5">
+                        {t.jiraUrl ? (
+                          <a
+                            href={t.jiraUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20 font-mono font-bold hover:bg-amber-500/20 transition-colors"
+                          >
+                            <Ticket className="w-3 h-3" />
+                            <span>{t.jiraNumber}</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        ) : (
+                          <span className="font-mono font-bold text-slate-800 dark:text-slate-200">{t.jiraNumber}</span>
+                        )}
+                        {watcherCount > 0 && (
+                          <span
+                            title={`${watcherCount} duplicate watcher(s) linked`}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 border border-indigo-500/20"
+                          >
+                            <Users className="w-3 h-3" />+{watcherCount}
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="py-3.5 px-4">
                       <div className="font-semibold text-slate-900 dark:text-white">{t.name || 'Employee'}</div>
@@ -302,10 +367,29 @@ export default function JiraTicketsPage({ logs = [], onRefresh, onSelectTicket, 
                         <span className="text-slate-400 italic">No comments yet</span>
                       )}
                     </td>
-                    <td className="py-3.5 px-4 whitespace-nowrap text-[11px] text-slate-500 dark:text-slate-400">
-                      <div className="inline-flex items-center gap-1">
-                        <Clock className="w-3 h-3 text-slate-400" />
-                        <span>{formatDate(t.createdAt)}</span>
+                    <td className="py-3.5 px-4 whitespace-nowrap text-[11px]">
+                      <div className="flex flex-col gap-1">
+                        <div className="inline-flex items-center gap-1.5">
+                          <span className="font-semibold text-slate-700 dark:text-slate-200">
+                            {t.sla?.ageLabel || '—'}
+                          </span>
+                          {t.sla?.slaState === 'breached' && (
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/25">
+                              SLA Breached
+                            </span>
+                          )}
+                          {t.sla?.slaState === 'at_risk' && (
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/25">
+                              At Risk
+                            </span>
+                          )}
+                          {t.sla?.slaState === 'ok' && (
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
+                              On Track
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-[10px] text-slate-400">{formatDate(t.createdAt)}</span>
                       </div>
                     </td>
                     <td className="py-3.5 px-4 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>

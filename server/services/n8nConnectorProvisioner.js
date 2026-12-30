@@ -1078,6 +1078,103 @@ export async function deployTenantWorkflows(tenant, connectors = []) {
         patchedConnections[restoreName] = {
           main: [[{ node: 'Pinecone Vector Store3', type: 'main', index: 0 }]],
         };
+
+        // Incremental Smart Sync: Skip unchanged SharePoint files using lastModifiedDateTime
+        if (patchedNodes.some((n) => n.name === 'Split Out') && patchedNodes.some((n) => n.name === 'Download file4')) {
+          const checkName = 'Check File Modified';
+          const ifChangedName = 'If File Changed';
+          const restoreSplitName = 'Restore Split Item';
+          if (!patchedNodes.some((n) => n.name === checkName)) {
+            patchedNodes.push({
+              id: 'check-file-modified-supa',
+              name: checkName,
+              type: 'n8n-nodes-base.supabase',
+              typeVersion: 1,
+              position: [-3790, 624],
+              alwaysOutputData: true,
+              onError: 'continueRegularOutput',
+              credentials: {
+                supabaseApi: { id: connMap.vector_db.n8n_credential_id, name: connMap.vector_db.credential_name },
+              },
+              parameters: {
+                operation: 'getAll',
+                tableId: tableVal,
+                limit: 1,
+                filterType: 'string',
+                filterString: `={{ 'metadata->>Filename=eq.' + encodeURIComponent($json.name) + '&metadata->>namespace=eq.${nsVal}' }}`,
+              },
+            });
+          }
+          if (!patchedNodes.some((n) => n.name === ifChangedName)) {
+            patchedNodes.push({
+              id: 'if-file-changed-supa',
+              name: ifChangedName,
+              type: 'n8n-nodes-base.if',
+              typeVersion: 2.3,
+              position: [-3720, 624],
+              parameters: {
+                conditions: {
+                  options: { caseSensitive: true, leftValue: '', typeValidation: 'loose', version: 3 },
+                  conditions: [
+                    {
+                      id: 'cond-lastmod-diff',
+                      leftValue: "={{ $json.metadata?.lastModifiedDateTime || '' }}",
+                      rightValue: "={{ $('Split Out').item.json.lastModifiedDateTime || '' }}",
+                      operator: { type: 'string', operation: 'notEquals' },
+                    },
+                  ],
+                  combinator: 'and',
+                },
+              },
+            });
+          }
+          if (!patchedNodes.some((n) => n.name === restoreSplitName)) {
+            patchedNodes.push({
+              id: 'restore-split-item-supa',
+              name: restoreSplitName,
+              type: 'n8n-nodes-base.code',
+              typeVersion: 2,
+              position: [-3660, 624],
+              parameters: {
+                mode: 'runOnceForEachItem',
+                jsCode: "return $('Split Out').item;",
+              },
+            });
+          }
+          patchedConnections['Split Out'] = {
+            main: [[{ node: checkName, type: 'main', index: 0 }]],
+          };
+          patchedConnections[checkName] = {
+            main: [[{ node: ifChangedName, type: 'main', index: 0 }]],
+          };
+          patchedConnections[ifChangedName] = {
+            main: [[{ node: restoreSplitName, type: 'main', index: 0 }], []],
+          };
+          patchedConnections[restoreSplitName] = {
+            main: [[{ node: 'Download file4', type: 'main', index: 0 }]],
+          };
+
+          const loader2 = patchedNodes.find((n) => n.name === 'Default Data Loader2');
+          if (loader2) {
+            const prevOpts = loader2.parameters?.options || {};
+            const metaVals = Array.isArray(prevOpts.metadata?.metadataValues)
+              ? prevOpts.metadata.metadataValues.filter((m) => m && m.name && m.name !== 'lastModifiedDateTime')
+              : [];
+            loader2.parameters = {
+              ...loader2.parameters,
+              options: {
+                ...prevOpts,
+                metadata: {
+                  ...(prevOpts.metadata || {}),
+                  metadataValues: [
+                    ...metaVals,
+                    { name: 'lastModifiedDateTime', value: "={{ $('Split Out').item.json.lastModifiedDateTime || '' }}" },
+                  ],
+                },
+              },
+            };
+          }
+        }
       }
     }
 
@@ -1102,6 +1199,8 @@ export async function deployTenantWorkflows(tenant, connectors = []) {
     });
 
     const newId = created?.id || created?.data?.id;
+    const webhookNode = patchedNodes.find((n) => n.type === 'n8n-nodes-base.webhook' && n.parameters?.path);
+    const webhookUrl = webhookNode ? `${getN8nBaseUrl()}/webhook/${webhookNode.parameters.path}` : null;
     let active = false;
     if (activate && newId) {
       try {
@@ -1112,7 +1211,7 @@ export async function deployTenantWorkflows(tenant, connectors = []) {
       }
     }
 
-    const info = { key: templateKey, id: newId, name: tenantWfName, active };
+    const info = { key: templateKey, id: newId, name: tenantWfName, active, ...(webhookUrl ? { webhookUrl } : {}) };
     deployed.push(info);
     return info;
   };
@@ -1936,5 +2035,713 @@ export async function syncSelectedFilesToPinecone(tenant, connector, selectedFil
     message: triggered
       ? `Triggered ${ingestionWf.name} to index ${selectedFiles.length} selected file(s) into Pinecone!`
       : `Bound ${selectedFiles.length} selected file(s) to ${ingestionWf.name} in n8n for Pinecone ingestion!`,
+  };
+}
+
+/**
+ * In-App "Test HR Companion" Sandbox Runner:
+ * Invokes the tenant's deployed SWF_RAG_VectorSearch workflow via a lightweight n8n proxy webhook
+ * so HR Admins can test policy answers directly inside the dashboard before employees ask in Teams/Slack.
+ */
+export async function runTenantSandboxQuery(tenant, question, userName = '', userEmail = '') {
+  if (!isN8nApiConfigured()) {
+    throw new Error('N8N_API_KEY is not configured in server .env.');
+  }
+  const cleanQuestion = String(question || '').trim();
+  if (!cleanQuestion) {
+    throw new Error('Please enter a test question.');
+  }
+
+  let vectorSearchId =
+    (Array.isArray(tenant?.deployed_workflows)
+      ? tenant.deployed_workflows.find((w) => w.key === 'vectorSearch')?.id
+      : null) || null;
+
+  if (!vectorSearchId && tenant?.n8n_folder_id) {
+    const projectId = getN8nProjectId();
+    const listRes = await n8nRequest(`/workflows?projectId=${encodeURIComponent(projectId)}&limit=200`, { method: 'GET' });
+    const allWfs = listRes?.data || listRes || [];
+    const matched = allWfs.find(
+      (w) => w.parentFolderId === tenant.n8n_folder_id && String(w.name || '').includes('RAG_VectorSearch')
+    );
+    if (matched?.id) vectorSearchId = matched.id;
+  }
+
+  if (!vectorSearchId && Number(tenant?.id || 1) === 1) {
+    vectorSearchId = 'lH0zvCgoFjbiDhdB';
+  }
+
+  if (!vectorSearchId) {
+    throw new Error('No deployed RAG VectorSearch workflow found for this workspace. Please click Deploy AI Workspace first.');
+  }
+
+  const tenantSlug = String(tenant?.tenant_key || tenant?.company_name || 'tenant')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '') || 'tenant';
+  const webhookPath = `tgh-sandbox-${tenantSlug}`;
+  const proxyName = `SWF_Sandbox_Proxy_${tenantSlug}`;
+  const projectId = getN8nProjectId();
+
+  const existingList = await n8nRequest(`/workflows?projectId=${encodeURIComponent(projectId)}&limit=200`, { method: 'GET' });
+  const existingWf = (existingList?.data || existingList || []).find((w) => w.name === proxyName);
+
+  const proxyPayload = {
+    name: proxyName,
+    nodes: [
+      {
+        id: 'sandbox-wh',
+        name: 'Webhook',
+        type: 'n8n-nodes-base.webhook',
+        typeVersion: 2.1,
+        position: [0, 0],
+        webhookId: `sandbox-wh-${tenantSlug}`,
+        parameters: {
+          httpMethod: 'POST',
+          path: webhookPath,
+          responseMode: 'responseNode',
+          options: {},
+        },
+      },
+      {
+        id: 'sandbox-audit-insert',
+        name: 'Insert Audit Log',
+        type: 'n8n-nodes-base.dataTable',
+        typeVersion: 1.1,
+        position: [220, 0],
+        parameters: {
+          dataTableId: {
+            __rl: true,
+            value: '0Xa3cI3xvJp6UKV4',
+            mode: 'list',
+            cachedResultName: 'HR_AGENT_AUDIT_LOG',
+          },
+          columns: {
+            mappingMode: 'defineBelow',
+            value: {
+              NAME: "={{ $json.body.user_name || 'HR Sandbox' }}",
+              QUESTION: '={{ $json.body.question }}',
+              MESSAGE_ID: "={{ 'sandbox-' + $execution.id }}",
+              ExecutionID: '={{ $execution.id }}',
+              Tenant_ID: `={{ $json.body.tenant_id || '${String(tenant?.company_name || '').replace(/'/g, "\\'")}' }}`,
+            },
+            matchingColumns: [],
+            schema: [
+              { id: 'NAME', displayName: 'NAME', required: false, defaultMatch: false, display: true, type: 'string', readOnly: false, removed: false },
+              { id: 'QUESTION', displayName: 'QUESTION', required: false, defaultMatch: false, display: true, type: 'string', readOnly: false, removed: false },
+              { id: 'MESSAGE_ID', displayName: 'MESSAGE_ID', required: false, defaultMatch: false, display: true, type: 'string', readOnly: false, removed: false },
+              { id: 'ExecutionID', displayName: 'ExecutionID', required: false, defaultMatch: false, display: true, type: 'string', readOnly: false, removed: false },
+              { id: 'Tenant_ID', displayName: 'Tenant_ID', required: false, defaultMatch: false, display: true, type: 'string', readOnly: false, removed: false },
+            ],
+            attemptToConvertTypes: false,
+            convertFieldsToString: false,
+          },
+          options: { optimizeBulk: true },
+        },
+      },
+      {
+        id: 'sandbox-exec',
+        name: 'Execute VectorSearch',
+        type: 'n8n-nodes-base.executeWorkflow',
+        typeVersion: 1.2,
+        position: [440, 0],
+        parameters: {
+          workflowId: { __rl: true, value: vectorSearchId, mode: 'id' },
+          workflowInputs: {
+            mappingMode: 'defineBelow',
+            value: {
+              body_content: "={{ $('Webhook').item.json.body.question }}",
+            },
+          },
+        },
+      },
+      {
+        id: 'sandbox-audit-update',
+        name: 'Update Audit Log',
+        type: 'n8n-nodes-base.dataTable',
+        typeVersion: 1.1,
+        position: [660, 0],
+        parameters: {
+          operation: 'update',
+          dataTableId: {
+            __rl: true,
+            value: '0Xa3cI3xvJp6UKV4',
+            mode: 'list',
+            cachedResultName: 'HR_AGENT_AUDIT_LOG',
+          },
+          filters: {
+            conditions: [
+              {
+                keyName: 'MESSAGE_ID',
+                condition: 'eq',
+                keyValue: "={{ 'sandbox-' + $execution.id }}",
+              },
+            ],
+          },
+          columns: {
+            mappingMode: 'defineBelow',
+            value: {
+              RESPONSE: "={{ $('Execute VectorSearch').item.json.teamsHtml || $('Execute VectorSearch').item.json.output || $('Execute VectorSearch').item.json.response || '' }}",
+              PROMPT_TOKENS: "={{ String($('Execute VectorSearch').item.json.promptTokens ?? 0) }}",
+              COMPLETION_TOKENS: "={{ String($('Execute VectorSearch').item.json.completionTokens ?? 0) }}",
+              TOTAL_TOKENS: "={{ String($('Execute VectorSearch').item.json.totalTokens ?? 0) }}",
+            },
+            matchingColumns: [],
+            schema: [
+              { id: 'RESPONSE', displayName: 'RESPONSE', required: false, defaultMatch: false, display: true, type: 'string', readOnly: false, removed: false },
+              { id: 'PROMPT_TOKENS', displayName: 'PROMPT_TOKENS', required: false, defaultMatch: false, display: true, type: 'string', readOnly: false, removed: false },
+              { id: 'COMPLETION_TOKENS', displayName: 'COMPLETION_TOKENS', required: false, defaultMatch: false, display: true, type: 'string', readOnly: false, removed: false },
+              { id: 'TOTAL_TOKENS', displayName: 'TOTAL_TOKENS', required: false, defaultMatch: false, display: true, type: 'string', readOnly: false, removed: false },
+            ],
+            attemptToConvertTypes: false,
+            convertFieldsToString: false,
+          },
+          options: {},
+        },
+      },
+      {
+        id: 'sandbox-token-calc',
+        name: "Call 'SWF_AI_Token_Consumption'",
+        type: 'n8n-nodes-base.executeWorkflow',
+        typeVersion: 1.2,
+        position: [660, -160],
+        parameters: {
+          workflowId: {
+            __rl: true,
+            value: 'ZJIZAiPJUcDp9vkH',
+            mode: 'list',
+            cachedResultName: 'SWF_AI_Token_Consumption',
+          },
+          workflowInputs: {
+            mappingMode: 'defineBelow',
+            value: {
+              'Execution-Id': '={{ $json["execution ID"] }}',
+            },
+            matchingColumns: ['Execution-Id'],
+            schema: [
+              { id: 'Execution-Id', displayName: 'Execution-Id', required: false, defaultMatch: false, display: true, canBeUsedToMatch: true, type: 'string', removed: false },
+            ],
+            attemptToConvertTypes: false,
+            convertFieldsToString: true,
+          },
+          options: {},
+        },
+      },
+      {
+        id: 'sandbox-resp',
+        name: 'Respond to Webhook',
+        type: 'n8n-nodes-base.respondToWebhook',
+        typeVersion: 1.4,
+        position: [880, 0],
+        parameters: {
+          respondWith: 'json',
+          responseBody: "={{ $('Execute VectorSearch').item.json }}",
+          options: {},
+        },
+      },
+    ],
+    connections: {
+      Webhook: { main: [[{ node: 'Insert Audit Log', type: 'main', index: 0 }]] },
+      'Insert Audit Log': { main: [[{ node: 'Execute VectorSearch', type: 'main', index: 0 }]] },
+      'Execute VectorSearch': {
+        main: [[
+          { node: "Call 'SWF_AI_Token_Consumption'", type: 'main', index: 0 },
+          { node: 'Update Audit Log', type: 'main', index: 0 },
+          { node: 'Respond to Webhook', type: 'main', index: 0 },
+        ]],
+      },
+      'Update Audit Log': { main: [[]] },
+      "Call 'SWF_AI_Token_Consumption'": { main: [[]] },
+    },
+    settings: { executionOrder: 'v1' },
+  };
+
+  let proxyId = existingWf?.id;
+  if (!proxyId) {
+    const created = await n8nRequest('/workflows', {
+      method: 'POST',
+      body: JSON.stringify(proxyPayload),
+    });
+    proxyId = created?.id || created?.data?.id;
+  }
+
+  if (proxyId && !existingWf?.active) {
+    await n8nRequest(`/workflows/${proxyId}/activate`, { method: 'POST' }).catch(() => {});
+  }
+
+  const baseName = String(userName || '').trim() || 'HR Sandbox';
+  const cleanEmail = String(userEmail || '').trim();
+  const callerName =
+    cleanEmail && !baseName.toLowerCase().includes(cleanEmail.toLowerCase())
+      ? `${baseName} (${cleanEmail})`
+      : baseName;
+  const hookUrl = `${getN8nBaseUrl()}/webhook/${webhookPath}`;
+  const hookRes = await fetch(hookUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      question: cleanQuestion,
+      tenant_id: tenant?.company_name || '',
+      user_name: callerName,
+      user_email: cleanEmail,
+    }),
+  });
+
+  const data = await hookRes.json().catch(() => ({}));
+  if (!hookRes.ok) {
+    throw new Error(data?.message || data?.error || `Sandbox workflow failed (HTTP ${hookRes.status})`);
+  }
+
+  const rawOutput = String(
+    data?.teamsHtml || data?.output || data?.response || data?.answer || JSON.stringify(data)
+  );
+  const isSufficient = rawOutput.includes('Status: Sufficient Data');
+  const cleaned = rawOutput
+    .replace(/<\s*br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|li|h[1-6]|tr)>/gi, '\n')
+    .replace(/<li[^>]*>/gi, '• ')
+    .replace(/<[^>]*>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/Status:\s*(Sufficient|Insufficient)\s*Data\s*/gi, '')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  return {
+    answer: cleaned || rawOutput,
+    raw: rawOutput,
+    isSufficient,
+    workflowId: vectorSearchId,
+    proxyId,
+    loggedBy: callerName,
+  };
+}
+
+/**
+ * Automatically switches the tenant's deployed SWF_RAG_VectorSearch LLM nodes
+ * to a faster/cheaper fallback model when monthly AI budget hits 100%.
+ */
+export async function applyTenantModelFallback(tenant, fallbackModel = 'models/gemini-2.5-flash') {
+  if (!isN8nApiConfigured()) {
+    return { applied: false, reason: 'N8N_API_KEY not configured' };
+  }
+  const targetModel = String(fallbackModel || 'models/gemini-2.5-flash').trim();
+  let vectorSearchId =
+    (Array.isArray(tenant?.deployed_workflows)
+      ? tenant.deployed_workflows.find((w) => w.key === 'vectorSearch')?.id
+      : null) || null;
+
+  if (!vectorSearchId && tenant?.n8n_folder_id) {
+    const projectId = getN8nProjectId();
+    const listRes = await n8nRequest(`/workflows?projectId=${encodeURIComponent(projectId)}&limit=200`, { method: 'GET' });
+    const allWfs = listRes?.data || listRes || [];
+    const matched = allWfs.find(
+      (w) => w.parentFolderId === tenant.n8n_folder_id && String(w.name || '').includes('RAG_VectorSearch')
+    );
+    if (matched?.id) vectorSearchId = matched.id;
+  }
+
+  if (!vectorSearchId && Number(tenant?.id || 1) === 1) {
+    vectorSearchId = 'lH0zvCgoFjbiDhdB';
+  }
+  if (!vectorSearchId) {
+    return { applied: false, reason: 'No RAG_VectorSearch workflow found' };
+  }
+
+  const wf = await n8nRequest(`/workflows/${vectorSearchId}`, { method: 'GET' });
+  const llmTypes = new Set([
+    '@n8n/n8n-nodes-langchain.lmChatGoogleGemini',
+    '@n8n/n8n-nodes-langchain.lmChatOpenAi',
+    '@n8n/n8n-nodes-langchain.lmChatAnthropic',
+    '@n8n/n8n-nodes-langchain.lmChatGroq',
+  ]);
+  let updatedNodes = 0;
+  const nextNodes = (wf.nodes || []).map((node) => {
+    if (!llmTypes.has(node.type)) return node;
+    updatedNodes += 1;
+    const nextParams = { ...(node.parameters || {}) };
+    if (typeof nextParams.model === 'object' && nextParams.model !== null) {
+      nextParams.model = { ...nextParams.model, value: targetModel };
+    } else if ('modelName' in nextParams || node.type.includes('GoogleGemini')) {
+      nextParams.modelName = targetModel.startsWith('models/') || !node.type.includes('GoogleGemini')
+        ? targetModel
+        : `models/${targetModel}`;
+    } else {
+      nextParams.model = targetModel;
+    }
+    return { ...node, parameters: nextParams };
+  });
+
+  if (updatedNodes === 0) {
+    return { applied: false, reason: 'No chat LLM nodes found to switch' };
+  }
+
+  await n8nRequest(`/workflows/${vectorSearchId}`, {
+    method: 'PUT',
+    body: JSON.stringify({
+      name: wf.name,
+      nodes: nextNodes,
+      connections: wf.connections,
+      settings: wf.settings || { executionOrder: 'v1' },
+    }),
+  });
+  if (wf.active) {
+    await n8nRequest(`/workflows/${vectorSearchId}/activate`, { method: 'POST' }).catch(() => {});
+  }
+  return { applied: true, workflowId: vectorSearchId, fallbackModel: targetModel, updatedNodes };
+}
+
+function buildFallbackPolicyDraft({ companyName, question, topic, occurrences, sampleAnswer }) {
+  const safeCompany = companyName || 'Our Organization';
+  const safeTopic = topic || 'General HR Policies';
+  const cleanQ = String(question || '').trim();
+  const slug = cleanQ
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48) || 'policy-faq';
+  const today = new Date().toISOString().slice(0, 10);
+  const title = `HR Policy Addendum: ${safeTopic}`;
+  const fileName = `FAQ-${slug}.md`;
+  const contextNote = sampleAnswer
+    ? `\n> **Previous Assistant Context:** ${String(sampleAnswer).slice(0, 280).replace(/\n/g, ' ')}\n`
+    : '';
+
+  const content = `# ${title}
+
+**Organization:** ${safeCompany}  
+**Category:** ${safeTopic}  
+**Effective Date:** ${today}  
+**Gap Frequency:** Asked ${occurrences} time(s) by employees
+
+---
+
+## 1. Frequently Asked Question
+**Q: ${cleanQ}**
+
+## 2. Official Policy & Guidance
+*[HR Review Required: Replace or refine the draft policy statement below before publishing.]*
+
+At ${safeCompany}, employees asking about **${cleanQ}** are covered under the **${safeTopic}** guidelines:
+
+- **Eligibility:** All full-time and eligible employees unless specified otherwise in their employment agreement.
+- **Standard Rule:** *[Specify exact entitlement, approval window, limits, or SLA here.]*
+- **How to Request / Apply:** Submit your request through the HR self-service portal or contact HR Operations with supporting details at least **[X] business days** in advance.
+- **Exceptions & Escalations:** Special cases require written approval from your Reporting Manager and HR Business Partner.${contextNote}
+
+## 3. Related Contacts
+- **HR Operations:** Raise a support request in HR Companion or email HR Support.
+- **Document Owner:** Human Resources & People Operations
+`;
+
+  return { title, fileName, content, modelUsed: 'structured-template' };
+}
+
+export async function generatePolicyGapDraft(
+  tenant,
+  { question, topic = 'General HR Policies', occurrences = 1, sampleAnswer = '', connectors = [] } = {}
+) {
+  const cleanQuestion = String(question || '').trim();
+  if (!cleanQuestion) {
+    throw new Error('A question is required to generate a policy draft.');
+  }
+
+  const companyName = tenant?.company_name || 'Our Organization';
+  const fallback = buildFallbackPolicyDraft({
+    companyName,
+    question: cleanQuestion,
+    topic,
+    occurrences,
+    sampleAnswer,
+  });
+
+  // Resolve Gemini or OpenAI API key from tenant connector or server env
+  let geminiKey = process.env.GEMINI_API_KEY || '';
+  let openaiKey = process.env.OPENAI_API_KEY || '';
+  const preferredModel = String(tenant?.primary_model || 'models/gemini-2.5-flash').replace(/^models\//, '');
+
+  if (isN8nApiConfigured() && Array.isArray(connectors)) {
+    const geminiConn = connectors.find((c) => c.provider === 'gemini' && c.n8n_credential_id);
+    const openaiConn = connectors.find((c) => c.provider === 'openai' && c.n8n_credential_id);
+    if (!geminiKey && geminiConn) {
+      const cred = await n8nRequest(`/credentials/${geminiConn.n8n_credential_id}?includeData=true`, { method: 'GET' }).catch(() => ({}));
+      geminiKey = cred?.data?.apiKey || cred?.credential?.data?.apiKey || '';
+    }
+    if (!openaiKey && openaiConn) {
+      const cred = await n8nRequest(`/credentials/${openaiConn.n8n_credential_id}?includeData=true`, { method: 'GET' }).catch(() => ({}));
+      openaiKey = cred?.data?.apiKey || cred?.credential?.data?.apiKey || '';
+    }
+  }
+
+  const prompt = [
+    `You are a Senior HR Policy Writer for "${companyName}".`,
+    `Employees repeatedly asked the following unanswered/low-confidence question (${occurrences}x) under "${topic}":`,
+    `Question: "${cleanQuestion}"`,
+    sampleAnswer ? `Previous incomplete bot response: "${String(sampleAnswer).slice(0, 500)}"` : '',
+    ``,
+    `Write a clear, concise, employee-friendly HR Policy FAQ / Addendum in Markdown so HR can review, edit specific numbers/dates if needed, and publish it directly to the company knowledge base.`,
+    `Include:`,
+    `1. A clear H1 title`,
+    `2. The FAQ Question & direct Policy Answer`,
+    `3. Key Rules / Eligibility bullet points (mark any company-specific numbers/thresholds with [HR to confirm: ...] rather than inventing fake legal/payroll figures)`,
+    `4. Step-by-step Procedure / How to Apply`,
+    `5. Exceptions & Escalation Contact`,
+    `Do NOT mention RAG, vectors, embeddings, or AI architecture.`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  if (geminiKey) {
+    try {
+      const modelId = preferredModel.includes('gemini') ? preferredModel : 'gemini-2.5-flash';
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(geminiKey)}`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig: { temperature: 0.3, maxOutputTokens: 1200 },
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('').trim();
+      if (res.ok && text) {
+        return {
+          title: fallback.title,
+          fileName: fallback.fileName,
+          content: text,
+          modelUsed: modelId,
+        };
+      }
+    } catch {
+      // Fall through to OpenAI or structured template
+    }
+  }
+
+  if (openaiKey) {
+    try {
+      const modelId = preferredModel.includes('gpt') ? preferredModel : 'gpt-4o-mini';
+      const res = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${openaiKey}`,
+        },
+        body: JSON.stringify({
+          model: modelId,
+          messages: [{ role: 'user', content: prompt }],
+          temperature: 0.3,
+          max_tokens: 1200,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      const text = data?.choices?.[0]?.message?.content?.trim();
+      if (res.ok && text) {
+        return {
+          title: fallback.title,
+          fileName: fallback.fileName,
+          content: text,
+          modelUsed: modelId,
+        };
+      }
+    } catch {
+      // Fall through to structured template
+    }
+  }
+
+  return fallback;
+}
+
+export async function publishPolicyDraftToConnector(
+  tenant,
+  connector,
+  { fileName, content, folderId = '' } = {}
+) {
+  if (!connector) {
+    throw new Error('Please select a connected SharePoint or Google Drive source.');
+  }
+  if (!['google_drive', 'sharepoint'].includes(connector.provider)) {
+    throw new Error('Publishing policy drafts is supported for Google Drive and Microsoft SharePoint connectors.');
+  }
+  const rawName = String(fileName || '').trim().replace(/[\\/:*?"<>|]/g, '-');
+  if (!rawName) {
+    throw new Error('File name is required.');
+  }
+  const cleanFileName = /\.(md|txt)$/i.test(rawName) ? rawName : `${rawName}.md`;
+  const cleanContent = String(content || '').trim();
+  if (!cleanContent) {
+    throw new Error('Draft policy content cannot be empty.');
+  }
+
+  if (!isN8nApiConfigured()) {
+    return {
+      mode: 'dev_simulated',
+      file: {
+        id: `dev-draft-${Date.now()}`,
+        name: cleanFileName,
+        mimeType: 'text/markdown',
+        webViewLink: null,
+      },
+      syncResult: {
+        mode: 'dev_simulated',
+        syncedCount: 1,
+        message: `Saved "${cleanFileName}" in local dev mode (configure N8N_API_KEY + OAuth connector to upload live).`,
+      },
+    };
+  }
+
+  if (!connector.n8n_credential_id) {
+    throw new Error('Selected connector does not have an active n8n credential. Please reconnect it in Connectors first.');
+  }
+
+  const credRes = await n8nRequest(`/credentials/${connector.n8n_credential_id}?includeData=true`, { method: 'GET' }).catch(() => ({}));
+  const credData = credRes?.data || credRes?.credential?.data || {};
+
+  if (connector.provider === 'google_drive') {
+    let accessToken = credData?.oauthTokenData?.access_token || '';
+    if (connector.auth_mode === 'service_account' && credData.email && credData.privateKey) {
+      accessToken = await getGoogleServiceAccountToken(credData.email, credData.privateKey);
+    } else if (credData.oauthTokenData?.refresh_token && credData.clientId && credData.clientSecret) {
+      const tokRes = await fetch('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_id: credData.clientId,
+          client_secret: credData.clientSecret,
+          refresh_token: credData.oauthTokenData.refresh_token,
+          grant_type: 'refresh_token',
+        }),
+      });
+      const tokData = await tokRes.json().catch(() => ({}));
+      if (tokData.access_token) accessToken = tokData.access_token;
+    }
+
+    if (!accessToken) {
+      throw new Error('Google Drive OAuth token could not be retrieved from n8n (credential data redacted). Please reconnect Google Drive or upload via Connectors.');
+    }
+
+    const targetFolderId = folderId
+      ? extractGoogleDriveFolderId(folderId)
+      : extractGoogleDriveFolderId(connector.target_resource || '') || 'root';
+
+    const metadata = {
+      name: cleanFileName,
+      mimeType: 'text/markdown',
+      ...(targetFolderId && targetFolderId !== 'root' ? { parents: [targetFolderId] } : {}),
+    };
+    const boundary = `tgh_boundary_${Date.now()}`;
+    const multipartBody = [
+      `--${boundary}`,
+      'Content-Type: application/json; charset=UTF-8',
+      '',
+      JSON.stringify(metadata),
+      `--${boundary}`,
+      'Content-Type: text/markdown; charset=UTF-8',
+      '',
+      cleanContent,
+      `--${boundary}--`,
+      '',
+    ].join('\r\n');
+
+    const uploadRes = await fetch(
+      'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,name,mimeType,webViewLink',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': `multipart/related; boundary=${boundary}`,
+        },
+        body: multipartBody,
+      }
+    );
+    const uploaded = await uploadRes.json().catch(() => ({}));
+    if (!uploadRes.ok || !uploaded.id) {
+      throw new Error(uploaded?.error?.message || `Google Drive upload failed (${uploadRes.status})`);
+    }
+
+    const syncResult = await syncSelectedFilesToPinecone(tenant, connector, [
+      {
+        id: uploaded.id,
+        name: uploaded.name || cleanFileName,
+        mimeType: uploaded.mimeType || 'text/markdown',
+        parentFolderId: targetFolderId,
+        isFolder: false,
+      },
+    ]).catch((e) => ({ mode: 'uploaded_only', warning: e.message }));
+
+    return {
+      mode: 'uploaded_and_synced',
+      file: {
+        id: uploaded.id,
+        name: uploaded.name || cleanFileName,
+        mimeType: uploaded.mimeType || 'text/markdown',
+        webViewLink: uploaded.webViewLink || null,
+      },
+      syncResult,
+    };
+  }
+
+  // Microsoft SharePoint upload via Graph API
+  let accessToken = credData?.oauthTokenData?.access_token || '';
+  if (credData.tenantId && credData.clientId && credData.clientSecret) {
+    const tokRes = await fetch(`https://login.microsoftonline.com/${encodeURIComponent(credData.tenantId)}/oauth2/v2.0/token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: credData.clientId,
+        client_secret: credData.clientSecret,
+        scope: 'https://graph.microsoft.com/.default',
+        grant_type: 'client_credentials',
+      }),
+    });
+    const tokData = await tokRes.json().catch(() => ({}));
+    if (tokData.access_token) accessToken = tokData.access_token;
+  }
+
+  if (!accessToken) {
+    throw new Error('SharePoint OAuth token could not be retrieved from n8n. Please reconnect SharePoint in Connectors.');
+  }
+
+  const targetFolderId = String(folderId || connector.target_resource || 'root').trim() || 'root';
+  const uploadUrl =
+    targetFolderId === 'root'
+      ? `https://graph.microsoft.com/v1.0/sites/root/drive/root:/${encodeURIComponent(cleanFileName)}:/content`
+      : `https://graph.microsoft.com/v1.0/sites/root/drive/items/${encodeURIComponent(targetFolderId)}:/${encodeURIComponent(cleanFileName)}:/content`;
+
+  const uploadRes = await fetch(uploadUrl, {
+    method: 'PUT',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'text/markdown; charset=utf-8',
+    },
+    body: cleanContent,
+  });
+  const uploaded = await uploadRes.json().catch(() => ({}));
+  if (!uploadRes.ok || !uploaded.id) {
+    throw new Error(uploaded?.error?.message || `SharePoint upload failed (${uploadRes.status})`);
+  }
+
+  const syncResult = await syncSelectedFilesToPinecone(tenant, connector, [
+    {
+      id: uploaded.id,
+      name: uploaded.name || cleanFileName,
+      mimeType: 'text/markdown',
+      parentFolderId: targetFolderId,
+      isFolder: false,
+    },
+  ]).catch((e) => ({ mode: 'uploaded_only', warning: e.message }));
+
+  return {
+    mode: 'uploaded_and_synced',
+    file: {
+      id: uploaded.id,
+      name: uploaded.name || cleanFileName,
+      mimeType: 'text/markdown',
+      webViewLink: uploaded.webUrl || null,
+    },
+    syncResult,
   };
 }

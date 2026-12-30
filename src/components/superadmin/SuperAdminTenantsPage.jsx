@@ -16,7 +16,7 @@ const PLAN_COLORS = {
 };
 
 export default function SuperAdminTenantsPage({ theme = 'dark' }) {
-  const { listTenants, addTenant, updateTenant, updateTenantStatus, deleteTenant } = useAuth();
+  const { user, listTenants, addTenant, updateTenant, updateTenantStatus, deleteTenant, updateUserBranding } = useAuth();
   const isDark = theme === 'dark';
 
   const [tenants, setTenants] = useState([]);
@@ -36,6 +36,9 @@ export default function SuperAdminTenantsPage({ theme = 'dark' }) {
   const [contactEmail, setContactEmail] = useState('');
   const [industry, setIndustry] = useState('Technology');
   const [planTier, setPlanTier] = useState('enterprise');
+  const [logoUrl, setLogoUrl] = useState('');
+  const [botDisplayName, setBotDisplayName] = useState('');
+  const [welcomeMessage, setWelcomeMessage] = useState('');
   const [autoProvisionAdmin, setAutoProvisionAdmin] = useState(true);
 
   const loadTenants = async () => {
@@ -104,6 +107,9 @@ export default function SuperAdminTenantsPage({ theme = 'dark' }) {
     setContactEmail('');
     setIndustry('Technology');
     setPlanTier('enterprise');
+    setLogoUrl('');
+    setBotDisplayName('');
+    setWelcomeMessage('');
     setAutoProvisionAdmin(true);
   };
 
@@ -117,7 +123,26 @@ export default function SuperAdminTenantsPage({ theme = 'dark' }) {
     setContactEmail(tenant.primary_contact_email || '');
     setIndustry(tenant.industry || 'Technology');
     setPlanTier((tenant.plan_tier || 'enterprise').toLowerCase());
+    setLogoUrl(tenant.logo_url || '');
+    setBotDisplayName(tenant.bot_display_name || '');
+    setWelcomeMessage(tenant.welcome_message || '');
     setIsAdding(true);
+  };
+
+  const handleLogoUpload = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 512 * 1024) {
+      setErrorMessage('Logo image must be under 500 KB.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setLogoUrl(reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
   };
 
   const handleAddTenant = async (e) => {
@@ -150,7 +175,18 @@ export default function SuperAdminTenantsPage({ theme = 'dark' }) {
           primary_contact_email: adminEmail,
           industry: industry.trim() || 'Technology',
           plan_tier: planTier,
+          logo_url: logoUrl.trim(),
+          bot_display_name: botDisplayName.trim(),
+          welcome_message: welcomeMessage.trim(),
         });
+        if (Number(user?.tenant_id) === Number(editingTenantId)) {
+          updateUserBranding({
+            company_name: company,
+            logo_url: logoUrl.trim() || null,
+            bot_display_name: botDisplayName.trim() || null,
+            welcome_message: welcomeMessage.trim() || null,
+          });
+        }
         setSuccessMessage(`✓ Customer "${company}" updated successfully!`);
       } else {
         const res = await addTenant({
@@ -160,6 +196,9 @@ export default function SuperAdminTenantsPage({ theme = 'dark' }) {
           primary_contact_email: adminEmail,
           industry: industry.trim() || 'Technology',
           plan_tier: planTier,
+          logo_url: logoUrl.trim(),
+          bot_display_name: botDisplayName.trim(),
+          welcome_message: welcomeMessage.trim(),
           provision_admin: autoProvisionAdmin,
         });
 
@@ -373,6 +412,67 @@ export default function SuperAdminTenantsPage({ theme = 'dark' }) {
                 <option value="growth">Growth</option>
                 <option value="enterprise">Enterprise</option>
               </select>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                Bot Display Name (Custom Branding)
+              </label>
+              <input
+                type="text"
+                placeholder="e.g. Acme HR Companion"
+                value={botDisplayName}
+                onChange={(e) => setBotDisplayName(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+              />
+            </div>
+
+            <div className="md:col-span-2">
+              <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                Company Logo (Upload Image or Paste URL)
+              </label>
+              <div className="flex flex-wrap items-center gap-2.5">
+                {logoUrl && (
+                  <img
+                    src={logoUrl}
+                    alt="Tenant Logo Preview"
+                    className="w-9 h-9 rounded-lg object-contain border border-slate-200 dark:border-slate-700 bg-white p-0.5 shrink-0"
+                  />
+                )}
+                <input
+                  type="text"
+                  placeholder="https://company.com/logo.png or upload a file →"
+                  value={logoUrl}
+                  onChange={(e) => setLogoUrl(e.target.value)}
+                  className="flex-1 min-w-[180px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+                />
+                <label className="px-3 py-2 rounded-xl text-xs font-semibold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100 cursor-pointer shrink-0">
+                  Upload Logo
+                  <input type="file" accept="image/*" onChange={handleLogoUpload} className="hidden" />
+                </label>
+                {logoUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setLogoUrl('')}
+                    className="px-2.5 py-2 rounded-xl text-xs font-semibold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="md:col-span-3">
+              <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                Welcome Message (Shown in HR Companion Chat)
+              </label>
+              <input
+                type="text"
+                placeholder="e.g. Hi! Ask me anything about company leave, payroll, or IT policies."
+                value={welcomeMessage}
+                onChange={(e) => setWelcomeMessage(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+              />
             </div>
           </div>
 
@@ -647,12 +747,22 @@ export default function SuperAdminTenantsPage({ theme = 'dark' }) {
                     <tr key={t.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/30 transition-colors">
                       <td className="py-3.5 px-4">
                         <div className="font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                          {t.logo_url && (
+                            <img
+                              src={t.logo_url}
+                              alt={t.company_name}
+                              className="w-6 h-6 rounded-md object-contain border border-slate-200 dark:border-slate-700 bg-white p-0.5 shrink-0"
+                            />
+                          )}
                           <span>{t.company_name}</span>
                           <span className="px-1.5 py-0.5 rounded text-[9px] font-semibold uppercase bg-indigo-500/10 text-indigo-600 dark:text-indigo-400">
                             {t.plan_tier || 'enterprise'}
                           </span>
                         </div>
-                        <div className="text-[10px] text-slate-400">{t.industry || 'Technology'}</div>
+                        <div className="text-[10px] text-slate-400">
+                          {t.bot_display_name ? `${t.bot_display_name} • ` : ''}
+                          {t.industry || 'Technology'}
+                        </div>
                       </td>
                       <td className="py-3.5 px-4 font-mono text-indigo-600 dark:text-indigo-400 font-semibold">
                         {t.allowed_domain}
