@@ -39,7 +39,15 @@ export function getQuotaConfig() {
   try {
     const saved = localStorage.getItem(QUOTA_CONFIG_KEY);
     if (saved) {
-      return { ...DEFAULT_QUOTA_CONFIG, ...JSON.parse(saved) };
+      const merged = { ...DEFAULT_QUOTA_CONFIG, ...JSON.parse(saved) };
+      if (
+        !merged.teamsWebhookUrl ||
+        merged.teamsWebhookUrl.includes('/webhook/quota-alert') ||
+        merged.teamsWebhookUrl.includes('/webhook-test/quota-alert')
+      ) {
+        merged.teamsWebhookUrl = DEFAULT_QUOTA_CONFIG.teamsWebhookUrl;
+      }
+      return merged;
     }
   } catch (e) {
     console.error('Failed to parse quota config:', e);
