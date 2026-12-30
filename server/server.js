@@ -334,7 +334,7 @@ async function initDatabase() {
           \`daily_message_limit\` INT DEFAULT 5,
           \`daily_token_limit\` INT DEFAULT 25000,
           \`alert_interval_hours\` INT DEFAULT 6,
-          \`teams_webhook_url\` VARCHAR(500) DEFAULT 'https://n8n.srv1901759.hstgr.cloud/webhook/quota-alert',
+          \`teams_webhook_url\` VARCHAR(500) DEFAULT 'https://n8n.srv1901759.hstgr.cloud/webhook/tgh-software-solutions-quota-alert',
           \`resets_json\` TEXT NULL,
           \`global_reset_at\` VARCHAR(50) NULL,
           \`updated_at\` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
@@ -343,9 +343,16 @@ async function initDatabase() {
 
       await connection.query(`
         INSERT INTO \`quota_settings\` (\`id\`, \`daily_message_limit\`, \`daily_token_limit\`, \`alert_interval_hours\`, \`teams_webhook_url\`, \`resets_json\`)
-        VALUES (1, 5, 25000, 6, 'https://n8n.srv1901759.hstgr.cloud/webhook/quota-alert', '{}')
+        VALUES (1, 5, 25000, 6, 'https://n8n.srv1901759.hstgr.cloud/webhook/tgh-software-solutions-quota-alert', '{}')
         ON DUPLICATE KEY UPDATE \`daily_message_limit\` = VALUES(\`daily_message_limit\`);
       `);
+      try {
+        await connection.query(`
+          UPDATE \`quota_settings\`
+          SET \`teams_webhook_url\` = 'https://n8n.srv1901759.hstgr.cloud/webhook/tgh-software-solutions-quota-alert'
+          WHERE \`id\` = 1 AND (\`teams_webhook_url\` IS NULL OR \`teams_webhook_url\` = '' OR \`teams_webhook_url\` LIKE '%/webhook/quota-alert%' OR \`teams_webhook_url\` LIKE '%/webhook-test/quota-alert%')
+        `);
+      } catch (e) {}
       try {
         await connection.query('ALTER TABLE `quota_settings` ADD COLUMN `alerts_sent_json` LONGTEXT NULL');
       } catch (e) {}
@@ -1358,7 +1365,7 @@ async function dispatchServerQuotaAlertIfNeeded(empUsage, settings) {
     await pool.query('UPDATE quota_settings SET alerts_sent_json = ? WHERE id = 1', [JSON.stringify(alertsSent)]);
     settings.alerts_sent_json = JSON.stringify(alertsSent);
 
-    const targetUrl = String(settings.teams_webhook_url || '').trim() || 'https://n8n.srv1901759.hstgr.cloud/webhook/quota-alert';
+    const targetUrl = String(settings.teams_webhook_url || '').trim() || 'https://n8n.srv1901759.hstgr.cloud/webhook/tgh-software-solutions-quota-alert';
     const basicAuth = getN8nWebhookBasicAuthHeader();
     const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
     if (basicAuth) headers.Authorization = basicAuth;
@@ -1556,7 +1563,7 @@ const quotaHandler = async (req, res) => {
       try {
         await pool.query(
           `INSERT IGNORE INTO quota_settings (id, daily_message_limit, daily_token_limit, alert_interval_hours, teams_webhook_url, resets_json)
-           VALUES (1, 5, 25000, 6, 'https://n8n.srv1901759.hstgr.cloud/webhook/quota-alert', '{}')`
+           VALUES (1, 5, 25000, 6, 'https://n8n.srv1901759.hstgr.cloud/webhook/tgh-software-solutions-quota-alert', '{}')`
         );
         [rows] = await pool.query('SELECT * FROM quota_settings WHERE id = 1 LIMIT 1');
       } catch (initErr) {
@@ -1567,7 +1574,7 @@ const quotaHandler = async (req, res) => {
       daily_message_limit: 5,
       daily_token_limit: 25000,
       alert_interval_hours: 6,
-      teams_webhook_url: 'https://n8n.srv1901759.hstgr.cloud/webhook/quota-alert',
+      teams_webhook_url: 'https://n8n.srv1901759.hstgr.cloud/webhook/tgh-software-solutions-quota-alert',
       resets_json: '{}',
       global_reset_at: null,
     };

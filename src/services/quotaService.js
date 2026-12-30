@@ -28,7 +28,7 @@ export const DEFAULT_QUOTA_CONFIG = {
   dailyMessageLimit: 5, // Default: 5 questions allowed per employee per day
   dailyTokenLimit: 25000, // Max tokens allowed per employee per day
   alertIntervalHours: 6, // Alert reminder cooldown: 6 hours (configurable: 1, 6, 12, 24)
-  teamsWebhookUrl: 'https://n8n.srv1901759.hstgr.cloud/webhook/quota-alert',
+  teamsWebhookUrl: 'https://n8n.srv1901759.hstgr.cloud/webhook/tgh-software-solutions-quota-alert',
   alertsEnabled: true,
 };
 
