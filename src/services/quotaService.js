@@ -665,7 +665,11 @@ export function evaluateTodayQuotaUsage(logs = [], quotaConfig = getQuotaConfig(
  */
 export async function syncQuotaConfigFromServer() {
   try {
-    const res = await fetch('/api/quota.php?action=get-config');
+    const res = await fetch('/api/quota.php?action=get-config', {
+      method: 'GET',
+      headers: getQuotaAuthHeaders(),
+      credentials: 'include',
+    });
     if (res.ok) {
       const data = await res.json();
       if (data && data.config) {

@@ -1589,11 +1589,30 @@ const quotaHandler = async (req, res) => {
     // Return general config/token limits ONLY when authenticated (user session or n8n service Basic Auth)
     if (!userParam && !emailParam && (action === 'get-config' || action === 'config' || action === 'tokens' || action === 'get-tokens' || action === 'limits')) {
       let isAdminUser = false;
+      let sessionUser = null;
       if (!hasValidServiceBasicAuth(req)) {
-        const sessionUser = await requireActiveSession(req, res);
+        sessionUser = await requireActiveSession(req, res);
         if (!sessionUser) return;
         isAdminUser = normalizeRole(sessionUser.role) === 'admin';
+      } else {
+        isAdminUser = true;
       }
+
+      let scopedResets = resets;
+      if (!isAdminUser && sessionUser) {
+        const sEmail = String(sessionUser.email || '').trim().toLowerCase();
+        const sName = String(sessionUser.full_name || '').trim().toLowerCase();
+        scopedResets = {};
+        for (const [k, rObj] of Object.entries(resets || {})) {
+          const kl = k.toLowerCase();
+          const rEmail = String(rObj?.employeeEmail || rObj?.email || '').trim().toLowerCase();
+          const rName = String(rObj?.employeeName || '').trim().toLowerCase();
+          if ((sEmail && (rEmail === sEmail || kl === sEmail)) || (sName && (rName === sName || kl === sName))) {
+            scopedResets[k] = rObj;
+          }
+        }
+      }
+
       return res.json({
         success: true,
         dailyTokenLimit: tknLimit,
@@ -1604,7 +1623,8 @@ const quotaHandler = async (req, res) => {
           dailyMessageLimit: msgLimit,
           dailyTokenLimit: tknLimit,
           alertIntervalHours: settings.alert_interval_hours || 6,
-          ...(isAdminUser ? { teamsWebhookUrl: settings.teams_webhook_url, resets } : { resets: {} }),
+          ...(isAdminUser ? { teamsWebhookUrl: settings.teams_webhook_url } : {}),
+          resets: scopedResets,
           globalResetAt: settings.global_reset_at,
         },
       });
