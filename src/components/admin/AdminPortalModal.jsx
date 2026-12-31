@@ -557,7 +557,7 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-slate-950/80 backdrop-blur-md animate-fadeIn">
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl w-full max-w-5xl max-h-[92vh] shadow-2xl flex flex-col overflow-hidden font-sans">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl w-full max-w-6xl max-h-[92vh] shadow-2xl flex flex-col overflow-hidden font-sans">
         
         {/* Modal Header */}
         <div className="px-6 py-5 sm:px-8 sm:py-6 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-slate-50/50 dark:bg-slate-950/40">
@@ -1121,11 +1121,11 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
             )}
 
             {/* Provisioned Users Table */}
-            <div className="border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden bg-white dark:bg-slate-950/40">
+            <div className="border border-slate-200 dark:border-slate-800 rounded-2xl overflow-x-auto bg-white dark:bg-slate-950/40">
               <table className="w-full text-left text-xs border-collapse">
                 <thead>
                   <tr className="bg-slate-50 dark:bg-slate-950/80 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 uppercase tracking-wider text-[10px]">
-                    <th className="py-3 pl-4 pr-2 w-9">
+                    <th className="py-3 pl-3 pr-1.5 w-8">
                       <input
                         type="checkbox"
                         checked={allFilteredSelected}
@@ -1135,12 +1135,12 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
                         className="w-3.5 h-3.5 rounded border-slate-300 dark:border-slate-700 accent-rose-600 cursor-pointer disabled:opacity-40"
                       />
                     </th>
-                    <th className="py-3 px-4 font-bold">Employee Name</th>
-                    <th className="py-3 px-4 font-bold">Corporate Email</th>
-                    <th className="py-3 px-4 font-bold">Department</th>
-                    <th className="py-3 px-4 font-bold">Role Assignment</th>
-                    <th className="py-3 px-4 font-bold">Last Activity</th>
-                    <th className="py-3 px-4 font-bold text-right">Actions</th>
+                    <th className="py-3 px-3 font-bold">Employee Name</th>
+                    <th className="py-3 px-3 font-bold">Corporate Email</th>
+                    <th className="py-3 px-3 font-bold">Department</th>
+                    <th className="py-3 px-3 font-bold">Role Assignment</th>
+                    <th className="py-3 px-3 font-bold whitespace-nowrap">Last Activity</th>
+                    <th className="py-3 px-3 font-bold text-right whitespace-nowrap">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
