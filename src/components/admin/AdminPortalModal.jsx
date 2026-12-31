@@ -236,57 +236,6 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
     }
   };
 
-  const selectableFilteredUsers = filteredUsers.filter((u) => u.email !== currentUser?.email);
-  const allFilteredSelected =
-    selectableFilteredUsers.length > 0 &&
-    selectableFilteredUsers.every((u) => selectedUserEmails.includes(u.email));
-
-  const toggleSelectAllUsers = () => {
-    if (allFilteredSelected) {
-      const visibleSet = new Set(selectableFilteredUsers.map((u) => u.email));
-      setSelectedUserEmails((prev) => prev.filter((em) => !visibleSet.has(em)));
-    } else {
-      setSelectedUserEmails((prev) => {
-        const merged = new Set(prev);
-        selectableFilteredUsers.forEach((u) => merged.add(u.email));
-        return Array.from(merged);
-      });
-    }
-  };
-
-  const toggleSelectUser = (email) => {
-    setSelectedUserEmails((prev) =>
-      prev.includes(email) ? prev.filter((e) => e !== email) : [...prev, email]
-    );
-  };
-
-  const handleDeleteSelectedUsers = async () => {
-    const targets = selectedUserEmails.filter((em) => em && em !== currentUser?.email);
-    if (targets.length === 0) return;
-    if (!confirm(`Are you sure you want to remove the ${targets.length} selected user(s)?`)) {
-      return;
-    }
-
-    setIsDeletingSelected(true);
-    setErrorMessage('');
-    setSuccessMessage('');
-    try {
-      let deletedCount = 0;
-      for (const email of targets) {
-        await deleteUser(email);
-        deletedCount += 1;
-      }
-      setSelectedUserEmails([]);
-      setSuccessMessage(`✓ Removed ${deletedCount} selected employee account(s).`);
-      await loadUsers();
-    } catch (err) {
-      setErrorMessage(err.message || 'Failed to delete some selected users.');
-      await loadUsers();
-    } finally {
-      setIsDeletingSelected(false);
-    }
-  };
-
   const handleSyncUsers = async () => {
     setIsSyncingUsers(true);
     setErrorMessage('');
@@ -550,6 +499,57 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
     (u.department || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
     (u.role || '').toLowerCase().includes(searchTerm.toLowerCase())
   );
+
+  const selectableFilteredUsers = filteredUsers.filter((u) => u.email !== currentUser?.email);
+  const allFilteredSelected =
+    selectableFilteredUsers.length > 0 &&
+    selectableFilteredUsers.every((u) => selectedUserEmails.includes(u.email));
+
+  const toggleSelectAllUsers = () => {
+    if (allFilteredSelected) {
+      const visibleSet = new Set(selectableFilteredUsers.map((u) => u.email));
+      setSelectedUserEmails((prev) => prev.filter((em) => !visibleSet.has(em)));
+    } else {
+      setSelectedUserEmails((prev) => {
+        const merged = new Set(prev);
+        selectableFilteredUsers.forEach((u) => merged.add(u.email));
+        return Array.from(merged);
+      });
+    }
+  };
+
+  const toggleSelectUser = (email) => {
+    setSelectedUserEmails((prev) =>
+      prev.includes(email) ? prev.filter((e) => e !== email) : [...prev, email]
+    );
+  };
+
+  const handleDeleteSelectedUsers = async () => {
+    const targets = selectedUserEmails.filter((em) => em && em !== currentUser?.email);
+    if (targets.length === 0) return;
+    if (!confirm(`Are you sure you want to remove the ${targets.length} selected user(s)?`)) {
+      return;
+    }
+
+    setIsDeletingSelected(true);
+    setErrorMessage('');
+    setSuccessMessage('');
+    try {
+      let deletedCount = 0;
+      for (const email of targets) {
+        await deleteUser(email);
+        deletedCount += 1;
+      }
+      setSelectedUserEmails([]);
+      setSuccessMessage(`✓ Removed ${deletedCount} selected employee account(s).`);
+      await loadUsers();
+    } catch (err) {
+      setErrorMessage(err.message || 'Failed to delete some selected users.');
+      await loadUsers();
+    } finally {
+      setIsDeletingSelected(false);
+    }
+  };
 
   const adminCount = safeUsers.filter(u => u.role === 'admin').length;
   const hrCount = safeUsers.filter(u => u.role === 'hr').length;
