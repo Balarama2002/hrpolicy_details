@@ -33,6 +33,8 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
   const [isLoading, setIsLoading] = useState(true);
   const [isSyncingUsers, setIsSyncingUsers] = useState(false);
   const [isDeletingAll, setIsDeletingAll] = useState(false);
+  const [selectedUserEmails, setSelectedUserEmails] = useState([]);
+  const [isDeletingSelected, setIsDeletingSelected] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
@@ -225,11 +227,63 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
     try {
       const res = await deleteAllUsers(currentUser?.email);
       setSuccessMessage(`✓ Removed ${res.deleted_count ?? removableCount} employee account(s) & cleared synced directory.`);
+      setSelectedUserEmails([]);
       await loadUsers();
     } catch (err) {
       setErrorMessage(err.message || 'Failed to remove employee accounts.');
     } finally {
       setIsDeletingAll(false);
+    }
+  };
+
+  const selectableFilteredUsers = filteredUsers.filter((u) => u.email !== currentUser?.email);
+  const allFilteredSelected =
+    selectableFilteredUsers.length > 0 &&
+    selectableFilteredUsers.every((u) => selectedUserEmails.includes(u.email));
+
+  const toggleSelectAllUsers = () => {
+    if (allFilteredSelected) {
+      const visibleSet = new Set(selectableFilteredUsers.map((u) => u.email));
+      setSelectedUserEmails((prev) => prev.filter((em) => !visibleSet.has(em)));
+    } else {
+      setSelectedUserEmails((prev) => {
+        const merged = new Set(prev);
+        selectableFilteredUsers.forEach((u) => merged.add(u.email));
+        return Array.from(merged);
+      });
+    }
+  };
+
+  const toggleSelectUser = (email) => {
+    setSelectedUserEmails((prev) =>
+      prev.includes(email) ? prev.filter((e) => e !== email) : [...prev, email]
+    );
+  };
+
+  const handleDeleteSelectedUsers = async () => {
+    const targets = selectedUserEmails.filter((em) => em && em !== currentUser?.email);
+    if (targets.length === 0) return;
+    if (!confirm(`Are you sure you want to remove the ${targets.length} selected user(s)?`)) {
+      return;
+    }
+
+    setIsDeletingSelected(true);
+    setErrorMessage('');
+    setSuccessMessage('');
+    try {
+      let deletedCount = 0;
+      for (const email of targets) {
+        await deleteUser(email);
+        deletedCount += 1;
+      }
+      setSelectedUserEmails([]);
+      setSuccessMessage(`✓ Removed ${deletedCount} selected employee account(s).`);
+      await loadUsers();
+    } catch (err) {
+      setErrorMessage(err.message || 'Failed to delete some selected users.');
+      await loadUsers();
+    } finally {
+      setIsDeletingSelected(false);
     }
   };
 
@@ -682,6 +736,19 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
                   <span>{isSyncingUsers ? 'Syncing...' : 'Sync Directory'}</span>
                 </button>
 
+                {selectedUserEmails.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={isDeletingSelected || isLoading}
+                    onClick={handleDeleteSelectedUsers}
+                    className="px-3 py-2 rounded-xl text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white disabled:opacity-50 transition-colors flex items-center gap-1.5 cursor-pointer shadow-sm"
+                    title="Delete selected employee accounts"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>{isDeletingSelected ? 'Deleting...' : `Delete Selected (${selectedUserEmails.length})`}</span>
+                  </button>
+                )}
+
                 {safeUsers.some(u => u.email !== currentUser?.email) && (
                   <button
                     type="button"
@@ -1058,6 +1125,16 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
               <table className="w-full text-left text-xs border-collapse">
                 <thead>
                   <tr className="bg-slate-50 dark:bg-slate-950/80 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 uppercase tracking-wider text-[10px]">
+                    <th className="py-3 pl-4 pr-2 w-9">
+                      <input
+                        type="checkbox"
+                        checked={allFilteredSelected}
+                        onChange={toggleSelectAllUsers}
+                        disabled={selectableFilteredUsers.length === 0}
+                        aria-label="Select all users"
+                        className="w-3.5 h-3.5 rounded border-slate-300 dark:border-slate-700 accent-rose-600 cursor-pointer disabled:opacity-40"
+                      />
+                    </th>
                     <th className="py-3 px-4 font-bold">Employee Name</th>
                     <th className="py-3 px-4 font-bold">Corporate Email</th>
                     <th className="py-3 px-4 font-bold">Department</th>
@@ -1069,7 +1146,7 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
                   {isLoading ? (
                     <tr>
-                      <td colSpan={6} className="py-8 text-center text-slate-400">
+                      <td colSpan={7} className="py-8 text-center text-slate-400">
                         <div className="flex items-center justify-center gap-2">
                           <Loader2 className="w-4 h-4 animate-spin text-blue-500" />
                           <span>Loading user directory...</span>
@@ -1078,7 +1155,7 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
                     </tr>
                   ) : filteredUsers.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="py-8 text-center text-slate-400">
+                      <td colSpan={7} className="py-8 text-center text-slate-400">
                         No matching users found in the directory.
                       </td>
                     </tr>
@@ -1090,6 +1167,16 @@ export default function AdminPortalModal({ isOpen, onClose, logs = [] }) {
 
                       return (
                         <tr key={u.email} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/30 transition-colors">
+                          <td className="py-3 pl-4 pr-2 w-9">
+                            <input
+                              type="checkbox"
+                              checked={selectedUserEmails.includes(u.email)}
+                              onChange={() => toggleSelectUser(u.email)}
+                              disabled={isSelf}
+                              aria-label={`Select ${u.email}`}
+                              className="w-3.5 h-3.5 rounded border-slate-300 dark:border-slate-700 accent-rose-600 cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+                            />
+                          </td>
                           <td className="py-3 px-4 font-semibold text-slate-900 dark:text-white flex items-center gap-2">
                             <div className={`w-7 h-7 rounded-lg flex items-center justify-center font-bold text-xs shrink-0 ${
                               isUserAdmin 
