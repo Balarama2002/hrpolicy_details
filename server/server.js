@@ -1405,7 +1405,22 @@ async function dispatchServerQuotaAlertIfNeeded(empUsage, settings) {
   }
 }
 
+let inFlightUsageSync = null;
+
 async function syncTodayUsageFromAnalyticsFeed(settings) {
+  if (!pool) return [];
+  if (inFlightUsageSync) return inFlightUsageSync;
+  inFlightUsageSync = (async () => {
+    try {
+      return await _runSyncTodayUsageFromAnalyticsFeed(settings);
+    } finally {
+      inFlightUsageSync = null;
+    }
+  })();
+  return inFlightUsageSync;
+}
+
+async function _runSyncTodayUsageFromAnalyticsFeed(settings) {
   if (!pool) return [];
   const logs = await fetchAnalyticsLogs();
   if (!logs || logs.length === 0) return [];
@@ -1775,20 +1790,14 @@ const quotaHandler = async (req, res) => {
       }
 
       const { todayDateStr } = getIstTodayBounds();
+      await syncTodayUsageFromAnalyticsFeed(settings).catch(() => {});
       const [userRows] = await pool.query(
         'SELECT email, full_name, department, role FROM user_information ORDER BY full_name ASC, email ASC'
       );
-      let [usageRows] = await pool.query(
+      const [usageRows] = await pool.query(
         'SELECT email, employee_name, queries_used, tokens_used, updated_at FROM employee_daily_usage WHERE usage_date = ?',
         [todayDateStr]
       );
-      if (usageRows.length === 0) {
-        await syncTodayUsageFromAnalyticsFeed(settings).catch(() => {});
-        [usageRows] = await pool.query(
-          'SELECT email, employee_name, queries_used, tokens_used, updated_at FROM employee_daily_usage WHERE usage_date = ?',
-          [todayDateStr]
-        );
-      }
 
       const usageMap = new Map();
       for (const u of usageRows) {
