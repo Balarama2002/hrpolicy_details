@@ -193,7 +193,7 @@ export function normalizeRow(row) {
   }
 
   const employeeName = row.NAME || row.name || row.EmployeeName || row.user_name || 'Anonymous Employee';
-  const employeeEmail = row.EMAIL || row.email || row.user_email || null;
+  const employeeEmail = row.Email || row.EMAIL || row.email || row.user_email || null;
 
   const rawCacheHit = row.CACHE_HIT ?? row.cache_hit ?? row.cacheHit;
   const cacheHit =

@@ -153,21 +153,11 @@ export default function App() {
   // - Technical / Member: Sees strictly the queries and tokens utilized by themselves
   const userScopedLogs = useMemo(() => {
     if (canViewOrgAnalytics) return logs;
-    const userFullName = (user?.full_name || user?.user_metadata?.full_name || user?.name || '').trim().toLowerCase();
     const userEmail = (user?.email || '').trim().toLowerCase();
 
     return logs.filter((item) => {
-      const logEmail = (item.user_email || item.EMAIL || item.email || '').trim().toLowerCase();
-      if (userEmail && logEmail) {
-        return logEmail === userEmail;
-      }
-
-      const logName = (item.name || item.user_name || item.NAME || item.EmployeeName || '').trim().toLowerCase();
-      if (userFullName && logName) {
-        return logName === userFullName;
-      }
-
-      return false;
+      const logEmail = (item.Email || item.EMAIL || item.email || item.user_email || '').trim().toLowerCase();
+      return Boolean(userEmail && logEmail && logEmail === userEmail);
     });
   }, [logs, canViewOrgAnalytics, user]);
 

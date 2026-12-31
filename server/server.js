@@ -2133,13 +2133,10 @@ app.use('/api/proxy', async (req, res) => {
     ) {
       const rawJson = await upstreamRes.json();
       const userEmail = String(dbUser.email || '').trim().toLowerCase();
-      const userFullName = String(dbUser.full_name || '').trim().toLowerCase();
       const filterRow = (row) => {
         if (!row || typeof row !== 'object') return false;
-        const rEmail = String(row.user_email || row.EMAIL || row.email || '').trim().toLowerCase();
-        if (rEmail) return rEmail === userEmail;
-        const rName = String(row.NAME || row.name || row.user_name || row.EmployeeName || '').trim().toLowerCase();
-        return Boolean(userFullName && rName && rName === userFullName);
+        const rEmail = String(row.Email || row.EMAIL || row.email || row.user_email || '').trim().toLowerCase();
+        return Boolean(userEmail && rEmail && rEmail === userEmail);
       };
       const scoped = Array.isArray(rawJson) ? rawJson.filter(filterRow) : rawJson;
       return res.status(upstreamRes.status).json(scoped);
