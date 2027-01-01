@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Database, Server, Key, ExternalLink, X, Check, AlertCircle, RefreshCw, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { getBackendOrigin } from '../../services/hostingerAuthService';
 
 export default function DatabaseConfigModal({ isOpen, onClose }) {
   const { 
@@ -25,7 +26,8 @@ export default function DatabaseConfigModal({ isOpen, onClose }) {
     setTestResult(null);
     try {
       await checkDatabaseStatus();
-      const res = await fetch('/api/test.php');
+      const origin = getBackendOrigin();
+      const res = await fetch(origin ? `${origin}/api/health` : '/api/test.php');
       const data = await res.json();
       setTestResult({
         success: data.connected !== false,

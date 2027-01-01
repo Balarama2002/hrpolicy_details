@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { getBackendBaseUrl } from '../../services/hostingerAuthService';
 import {
   BarChart,
   Bar,
@@ -131,7 +132,9 @@ export default function PolicyGapsPage({
     setIsGeneratingDraft(true);
     setDraftError('');
     try {
-      const res = await fetch('/api/auth?action=generate-policy-draft', {
+      const backendBase = getBackendBaseUrl();
+      const sep = backendBase.includes('?') ? '&' : '?';
+      const res = await fetch(`${backendBase}${sep}action=generate-policy-draft`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -167,7 +170,9 @@ export default function PolicyGapsPage({
 
     // Load connected SharePoint / Google Drive sources for this tenant
     try {
-      const connRes = await fetch(`/api/auth?action=list-connectors&tenant_id=${encodeURIComponent(activeTenantId)}`);
+      const backendBase = getBackendBaseUrl();
+      const sep = backendBase.includes('?') ? '&' : '?';
+      const connRes = await fetch(`${backendBase}${sep}action=list-connectors&tenant_id=${encodeURIComponent(activeTenantId)}`);
       const connData = await connRes.json().catch(() => ({}));
       const eligible = (connData.connectors || []).filter((c) =>
         ['sharepoint', 'google_drive'].includes(c.provider)
@@ -200,7 +205,9 @@ export default function PolicyGapsPage({
     setDraftError('');
     setPublishResult(null);
     try {
-      const res = await fetch('/api/auth?action=publish-policy-draft', {
+      const backendBase = getBackendBaseUrl();
+      const sep = backendBase.includes('?') ? '&' : '?';
+      const res = await fetch(`${backendBase}${sep}action=publish-policy-draft`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

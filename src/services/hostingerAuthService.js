@@ -9,11 +9,28 @@ const SESSION_STORAGE_KEY = 'tgh_hostinger_user_session';
 const BACKEND_URL_KEY = 'tgh_hostinger_backend_url';
 
 export function getBackendBaseUrl() {
-  return (
-    localStorage.getItem(BACKEND_URL_KEY) ||
-    import.meta.env.VITE_HOSTINGER_API_URL ||
-    '/api/auth.php'
-  );
+  const explicitUrl = localStorage.getItem(BACKEND_URL_KEY) || import.meta.env.VITE_HOSTINGER_API_URL;
+  if (explicitUrl) return explicitUrl.trim();
+  const apiBase = import.meta.env.VITE_API_BASE_URL;
+  if (apiBase) return `${String(apiBase).trim().replace(/\/+$/, '')}/api/auth`;
+  return '/api/auth.php';
+}
+
+export function getBackendOrigin() {
+  const base = getBackendBaseUrl();
+  if (/^https?:\/\//i.test(base)) {
+    try {
+      return new URL(base).origin;
+    } catch {
+      return '';
+    }
+  }
+  return '';
+}
+
+export function getQuotaBaseUrl() {
+  const origin = getBackendOrigin();
+  return origin ? `${origin}/api/quota` : '/api/quota.php';
 }
 
 export function setBackendBaseUrl(url) {

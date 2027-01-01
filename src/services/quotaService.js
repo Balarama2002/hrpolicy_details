@@ -4,7 +4,7 @@
  * and proactively triggers n8n Webhook alerts for Microsoft Teams.
  */
 
-import { getBackendBaseUrl } from './hostingerAuthService.js';
+import { getBackendBaseUrl, getQuotaBaseUrl } from './hostingerAuthService.js';
 
 const QUOTA_CONFIG_KEY = 'tgh_quota_config';
 const QUOTA_ALERTS_HISTORY_KEY = 'tgh_quota_alerts_history';
@@ -64,7 +64,7 @@ export function getQuotaConfig() {
 export function saveQuotaConfig(config) {
   try {
     localStorage.setItem(QUOTA_CONFIG_KEY, JSON.stringify(config));
-    fetch('/api/quota.php?action=set-config', {
+    fetch(`${getQuotaBaseUrl()}?action=set-config`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(config),
@@ -151,7 +151,7 @@ export function resetEmployeeQuota(employeeName, employeeEmail = '') {
       success: true,
     });
 
-    fetch('/api/quota.php?action=reset-user', {
+    fetch(`${getQuotaBaseUrl()}?action=reset-user`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ employeeName: cleanName, employeeEmail: cleanEmail }),
@@ -185,7 +185,7 @@ export function resetAllEmployeeQuotas() {
       success: true,
     });
 
-    fetch('/api/quota.php?action=reset-all', {
+    fetch(`${getQuotaBaseUrl()}?action=reset-all`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({}),
@@ -582,7 +582,7 @@ export function evaluateTodayQuotaUsage(logs = [], quotaConfig = getQuotaConfig(
  */
 export async function syncQuotaConfigFromServer() {
   try {
-    const res = await fetch('/api/quota.php?action=get-config');
+    const res = await fetch(`${getQuotaBaseUrl()}?action=get-config`);
     if (res.ok) {
       const data = await res.json();
       if (data && data.config) {

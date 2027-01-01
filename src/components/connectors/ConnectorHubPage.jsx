@@ -5,6 +5,7 @@ import {
   FolderOpen, FileText, ChevronRight, Search, ArrowLeft
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { getBackendOrigin } from '../../services/hostingerAuthService';
 import ProviderLogo from './ProviderLogo';
 
 const PROVIDER_CATALOG = {
@@ -1713,7 +1714,7 @@ export default function ConnectorHubPage({ mode = 'source_drive' }) {
                 Authorized Redirect URI (add this in Google Cloud Console):
               </div>
               <code className="block font-mono text-[10px] bg-white dark:bg-slate-950 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 select-all">
-                {typeof window !== 'undefined' ? `${window.location.origin}/api/oauth/google/callback` : '/api/oauth/google/callback'}
+                {typeof window !== 'undefined' ? `${getBackendOrigin() || window.location.origin}/api/oauth/google/callback` : '/api/oauth/google/callback'}
               </code>
             </div>
           )}
@@ -1724,7 +1725,7 @@ export default function ConnectorHubPage({ mode = 'source_drive' }) {
                 Authorized Redirect URI (add this in Azure App Registration → Authentication → Web):
               </div>
               <code className="block font-mono text-[10px] bg-white dark:bg-slate-950 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 select-all">
-                {typeof window !== 'undefined' ? `${window.location.origin}/api/oauth/microsoft/callback` : '/api/oauth/microsoft/callback'}
+                {typeof window !== 'undefined' ? `${getBackendOrigin() || window.location.origin}/api/oauth/microsoft/callback` : '/api/oauth/microsoft/callback'}
               </code>
             </div>
           )}

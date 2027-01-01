@@ -141,17 +141,28 @@ async function sendTemporaryPasswordEmail(toEmail, tempPassword) {
 }
 
 // Middleware
-app.use(cors());
+app.set('trust proxy', 1);
+const corsAllowedList = String(process.env.CORS_ALLOWED_ORIGINS || '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+app.use(
+  cors({
+    origin: corsAllowedList.length > 0 ? corsAllowedList : true,
+    credentials: true,
+  })
+);
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
-// MySQL Configuration
+// MySQL Configuration (supports Amazon RDS SSL via DB_SSL=true)
 const dbConfig = {
   host: process.env.DB_HOST || 'localhost',
   port: parseInt(process.env.DB_PORT || '3306', 10),
   user: process.env.DB_USER || 'tgh_user',
   password: process.env.DB_PASSWORD || 'TghUserPass2026!',
   database: process.env.DB_NAME || 'hr_analytics',
+  ssl: process.env.DB_SSL === 'true' ? { rejectUnauthorized: false } : undefined,
   waitForConnections: true,
   connectionLimit: 10,
   queueLimit: 0,
