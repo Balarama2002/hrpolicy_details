@@ -1603,7 +1603,7 @@ const authHandler = async (req, res) => {
         error: 'Microsoft Entra ID SSO is not configured yet. Add AZURE_AD_CLIENT_ID and AZURE_AD_CLIENT_SECRET in .env, or sign in using 6-digit Email OTP.',
       });
     }
-    const origin = (body.origin || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '');
+    const origin = (process.env.BACKEND_PUBLIC_URL || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '');
     const redirectUri = `${origin}/api/oauth/entra/callback`;
     const state = `entra_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
     pendingMicrosoftOAuth.set(state, {
@@ -1640,7 +1640,7 @@ const authHandler = async (req, res) => {
       ? 'openid offline_access User.Read Chat.ReadWrite'
       : 'Sites.Read.All Files.Read.All offline_access';
     const scopes = (body.scopes || defaultScopes).trim();
-    const origin = (body.origin || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '');
+    const origin = (process.env.BACKEND_PUBLIC_URL || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '');
     const redirectUri = `${origin}/api/oauth/microsoft/callback`;
 
     if ((msProvider === 'sharepoint' && !subdomain) || !clientId || !clientSecret) {
@@ -1859,7 +1859,7 @@ const authHandler = async (req, res) => {
     const folderId = (body.folder_id || '').trim();
     const clientId = (body.client_id || process.env.GOOGLE_OAUTH_CLIENT_ID || '').trim();
     const clientSecret = (body.client_secret || process.env.GOOGLE_OAUTH_CLIENT_SECRET || '').trim();
-    const origin = (body.origin || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '');
+    const origin = (process.env.BACKEND_PUBLIC_URL || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '');
     const redirectUri = `${origin}/api/oauth/google/callback`;
 
     if (!clientId || !clientSecret) {
